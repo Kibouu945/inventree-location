@@ -62,7 +62,7 @@ def setup_conflicts(db):
     first = Reservation.objects.create(
         prestation=prestation,
         demandeur=User.objects.create_user(username="u1", password="pwd"),
-        statut="confirmée",
+        statut="validee",
         date_retrait_prevue="2026-06-02T00:00:00Z",
         date_retour_prevue="2026-06-03T00:00:00Z",
     )
@@ -70,7 +70,7 @@ def setup_conflicts(db):
     second = Reservation.objects.create(
         prestation=prestation,
         demandeur=User.objects.create_user(username="u2", password="pwd"),
-        statut="confirmée",
+        statut="validee",
         date_retrait_prevue="2026-06-02T12:00:00Z",
         date_retour_prevue="2026-06-04T00:00:00Z",
     )

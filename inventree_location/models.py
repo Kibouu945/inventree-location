@@ -1,9 +1,11 @@
 """Modèles Django du plugin InvenTreeLocation (zone MVP, schéma DB-01 v2)."""
 
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
+from django.db.models import Sum
 from django.db.models.functions import Cast, Substr
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
@@ -53,6 +55,12 @@ class StatutReservation(models.TextChoices):
     LIVREE = "livree", _("Livrée")
     RETOURNEE = "retournee", _("Retournée")
     CLOTUREE = "cloturee", _("Clôturée")
+
+    @classmethod
+    def bloquants(cls) -> list[str]:
+        """Statuts qui retiennent du stock : le bon est validé et pas encore clos."""
+
+        return [cls.VALIDEE, cls.LIVREE, cls.RETOURNEE]
 
 
 class EtatLivraison(models.TextChoices):
@@ -514,8 +522,53 @@ class Lieu(TimestampedModel):
         return self.nom
 
 
+def bornes_de_jours(debut, fin, marge=timedelta(days=1)):
+    """Bornes datetime d'une plage de jours, pour filtrer la colonne brute.
+
+    Comparer la colonne telle quelle, et non sa date via ``__date``, laisse la
+    base utiliser l'index. La marge couvre les écarts de fuseau horaire ; le
+    calcul au jour près est fait ensuite, sur ce que la base a renvoyé.
+    """
+
+    depuis = timezone.make_aware(datetime.combine(debut - marge, time.min))
+    jusqua = timezone.make_aware(
+        datetime.combine(fin + marge + timedelta(days=1), time.min)
+    )
+    return depuis, jusqua
+
+
+class LignePrestationQuerySet(models.QuerySet):
+    """Le prévisionnel des prestations, filtré et agrégé par la base."""
+
+    def sur_periode(self, debut, fin):
+        """Lignes des prestations qui touchent la plage de jours."""
+
+        depuis, jusqua = bornes_de_jours(debut, fin)
+        return self.filter(
+            prestation__date_fin__gte=depuis,
+            prestation__date_debut__lt=jusqua,
+        )
+
+    def previsionnel(self):
+        """Quantité prévue par prestation et par article, sommée en SQL."""
+
+        return (
+            self.order_by()
+            .values(
+                "part_id",
+                "prestation_id",
+                "prestation__nom",
+                "prestation__date_debut",
+                "prestation__date_fin",
+            )
+            .annotate(total=Sum("quantite"))
+        )
+
+
 class LignePrestation(TimestampedModel):
     """Article (Part natif) et quantité nécessaires à une prestation (RES-09)."""
+
+    objects = LignePrestationQuerySet.as_manager()
 
     prestation = models.ForeignKey(
         Prestation,
@@ -693,8 +746,50 @@ class Reservation(TimestampedModel):
         raise IntegrityError("Impossible de générer un numéro de réservation unique.")
 
 
+class LigneReservationQuerySet(models.QuerySet):
+    """Ce que les bons engagent, filtré et agrégé par la base."""
+
+    def bloquantes(self):
+        """Lignes des bons qui retiennent du stock, dates connues."""
+
+        return self.filter(
+            reservation__statut__in=StatutReservation.bloquants(),
+            reservation__date_retrait_prevue__isnull=False,
+            reservation__date_retour_prevue__isnull=False,
+        )
+
+    def sur_periode(self, debut, fin):
+        """Lignes des bons dont la sortie touche la plage de jours."""
+
+        depuis, jusqua = bornes_de_jours(debut, fin)
+        return self.filter(
+            reservation__date_retour_prevue__gte=depuis,
+            reservation__date_retrait_prevue__lt=jusqua,
+        )
+
+    def engage_par_bon(self):
+        """Quantité engagée par bon et par article, sommée en SQL."""
+
+        return (
+            self.order_by()
+            .values(
+                "part_id",
+                "reservation_id",
+                "reservation__numero",
+                "reservation__statut",
+                "reservation__prestation_id",
+                "reservation__prestation__nom",
+                "reservation__date_retrait_prevue",
+                "reservation__date_retour_prevue",
+            )
+            .annotate(total=Sum("quantite_demandee"))
+        )
+
+
 class LigneReservation(TimestampedModel):
     """Détail d'une réservation : un Part natif et ses quantités."""
+
+    objects = LigneReservationQuerySet.as_manager()
 
     reservation = models.ForeignKey(
         Reservation,

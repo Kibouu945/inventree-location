@@ -8,7 +8,6 @@ from typing import NamedTuple
 from django.utils import timezone
 
 from .conflicts import (
-    CONFLICT_STATUSES,
     get_part_total_stock,
     get_parts_total_stock,
     tension_level,
@@ -40,10 +39,6 @@ def day_ranges_overlap(start_a, end_a, start_b, end_b) -> bool:
     return _as_date(start_a) <= _as_date(end_b) and _as_date(end_a) >= _as_date(start_b)
 
 
-#: Marge du filtre SQL de période.
-MARGE_FENETRE = timedelta(days=1)
-
-
 class LigneDEngagement(NamedTuple):
     """Une quantité retenue sur une période, prévisionnelle ou réservée."""
 
@@ -59,7 +54,7 @@ class LigneDEngagement(NamedTuple):
 
 
 def charger_lignes_engagement(part_ids, date_debut, date_fin) -> list:
-    """Charge en deux requêtes tout ce qui engage ces articles sur la période."""
+    """Charge en deux requêtes agrégées tout ce qui engage ces articles."""
 
     from .models import LignePrestation, LigneReservation
 
@@ -68,84 +63,47 @@ def charger_lignes_engagement(part_ids, date_debut, date_fin) -> list:
     if not part_ids:
         return []
 
-    borne_basse = _as_date(date_debut) - MARGE_FENETRE
-    borne_haute = _as_date(date_fin) + MARGE_FENETRE
+    debut, fin = _as_date(date_debut), _as_date(date_fin)
 
-    lignes = []
-
-    lignes_prestation = (
-        LignePrestation.objects.filter(
-            part_id__in=part_ids,
-            prestation__date_fin__date__gte=borne_basse,
-            prestation__date_debut__date__lte=borne_haute,
-        )
-        .select_related("prestation")
-        .only(
-            "part_id",
-            "quantite",
-            "prestation__id",
-            "prestation__nom",
-            "prestation__date_debut",
-            "prestation__date_fin",
-        )
+    previsionnel = (
+        LignePrestation.objects.filter(part_id__in=part_ids)
+        .sur_periode(debut, fin)
+        .previsionnel()
+    )
+    reserve = (
+        LigneReservation.objects.filter(part_id__in=part_ids)
+        .bloquantes()
+        .sur_periode(debut, fin)
+        .engage_par_bon()
     )
 
-    for ligne in lignes_prestation:
-        prestation = ligne.prestation
-        lignes.append(
-            LigneDEngagement(
-                part_id=ligne.part_id,
-                prestation_id=prestation.pk,
-                prestation_nom=prestation.nom,
-                quantite=ligne.quantite,
-                debut=prestation.date_debut,
-                fin=prestation.date_fin,
-                reservation_id=None,
-                numero="",
-                statut="",
-            )
+    return [
+        LigneDEngagement(
+            part_id=ligne["part_id"],
+            prestation_id=ligne["prestation_id"],
+            prestation_nom=ligne["prestation__nom"],
+            quantite=ligne["total"],
+            debut=ligne["prestation__date_debut"],
+            fin=ligne["prestation__date_fin"],
+            reservation_id=None,
+            numero="",
+            statut="",
         )
-
-    lignes_reservation = (
-        LigneReservation.objects.filter(
-            part_id__in=part_ids,
-            reservation__statut__in=CONFLICT_STATUSES,
-            reservation__date_retrait_prevue__isnull=False,
-            reservation__date_retour_prevue__isnull=False,
-            reservation__date_retour_prevue__date__gte=borne_basse,
-            reservation__date_retrait_prevue__date__lte=borne_haute,
+        for ligne in previsionnel
+    ] + [
+        LigneDEngagement(
+            part_id=ligne["part_id"],
+            prestation_id=ligne["reservation__prestation_id"],
+            prestation_nom=ligne["reservation__prestation__nom"],
+            quantite=ligne["total"],
+            debut=ligne["reservation__date_retrait_prevue"],
+            fin=ligne["reservation__date_retour_prevue"],
+            reservation_id=ligne["reservation_id"],
+            numero=ligne["reservation__numero"],
+            statut=ligne["reservation__statut"],
         )
-        .select_related("reservation__prestation")
-        .only(
-            "part_id",
-            "quantite_demandee",
-            "reservation__id",
-            "reservation__numero",
-            "reservation__statut",
-            "reservation__date_retrait_prevue",
-            "reservation__date_retour_prevue",
-            "reservation__prestation__id",
-            "reservation__prestation__nom",
-        )
-    )
-
-    for ligne in lignes_reservation:
-        reservation = ligne.reservation
-        lignes.append(
-            LigneDEngagement(
-                part_id=ligne.part_id,
-                prestation_id=reservation.prestation_id,
-                prestation_nom=reservation.prestation.nom,
-                quantite=ligne.quantite_demandee,
-                debut=reservation.date_retrait_prevue,
-                fin=reservation.date_retour_prevue,
-                reservation_id=reservation.pk,
-                numero=reservation.numero,
-                statut=reservation.statut,
-            )
-        )
-
-    return lignes
+        for ligne in reserve
+    ]
 
 
 def reduire_engagements(

@@ -7,14 +7,9 @@ from typing import Iterable, List, Optional, Union
 from django.utils import timezone
 
 DateOrDateTime = Union[date, datetime]
-CONFLICT_STATUSES = {
-    "confirmée",
-    "livrée",
-    "retournée",
-    "validee",
-    "livree",
-    "retournee",
-}
+# Miroir de StatutReservation.bloquants() pour l'algorithme en mémoire, qui ne
+# charge pas les modèles. Un test vérifie que les deux restent identiques.
+CONFLICT_STATUSES = frozenset({"validee", "livree", "retournee"})
 
 
 @dataclass(frozen=True)
@@ -102,11 +97,11 @@ def compute_conflicts(
     if period_start > period_end:
         raise ValueError("start must be before or equal to end")
 
-    from .models import Reservation
+    from .models import Reservation, StatutReservation
 
     reservations = Reservation.objects.filter(
         lignes__part_id=part_id,
-        statut__in=CONFLICT_STATUSES,
+        statut__in=StatutReservation.bloquants(),
         date_retrait_prevue__isnull=False,
         date_retour_prevue__isnull=False,
     ).distinct()
@@ -539,13 +534,13 @@ def list_current_conflicts() -> List[dict]:
 
     from django.db.models import Max, Min
 
-    from .models import Reservation
+    from .models import Reservation, StatutReservation
 
     queryset = (
         Reservation.objects.select_related("prestation", "demandeur")
         .prefetch_related("lignes")
         .filter(
-            statut__in=CONFLICT_STATUSES,
+            statut__in=StatutReservation.bloquants(),
             date_retrait_prevue__isnull=False,
             date_retour_prevue__isnull=False,
         )
@@ -710,7 +705,7 @@ def register_stock_conflict_history(reservation, conflict_result: dict) -> None:
 def detect_location_reservation_conflicts(reservation) -> dict:
     """Détecte les conflits de lieu (même adresse/GPS, même jour)."""
 
-    from .models import Reservation
+    from .models import Reservation, StatutReservation
 
     empty = {"has_conflict": False, "reservation": reservation.pk, "conflicts": []}
 
@@ -733,7 +728,7 @@ def detect_location_reservation_conflicts(reservation) -> dict:
             "prestation", "prestation__lieu", "demandeur"
         )
         .filter(
-            statut__in=CONFLICT_STATUSES,
+            statut__in=StatutReservation.bloquants(),
             date_retrait_prevue__isnull=False,
             date_retour_prevue__isnull=False,
         )

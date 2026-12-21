@@ -566,3 +566,11 @@ class TestPicJournalierSurUnePeriode:
         result = compute_parts_availability([part.pk], *self._periode(base))
 
         assert result == {part.pk: -2}
+
+
+def test_statuts_bloquants_identiques_partout():
+    """L'algorithme en mémoire et les requêtes retiennent les mêmes statuts."""
+
+    from inventree_location.conflicts import CONFLICT_STATUSES
+
+    assert CONFLICT_STATUSES == set(StatutReservation.bloquants())

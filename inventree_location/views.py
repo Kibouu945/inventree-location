@@ -25,7 +25,6 @@ from rest_framework.views import APIView
 
 from .conflicts import (
     conflict_still_active,
-    CONFLICT_STATUSES,
     compute_part_availability,
     detect_reservation_conflicts,
     list_current_conflicts,
@@ -1988,7 +1987,7 @@ class StockAlertListView(APIView):
         end = now + timedelta(days=30)
         lines = LigneReservation.objects.filter(
             part_id__in=part_ids,
-            reservation__statut__in=CONFLICT_STATUSES,
+            reservation__statut__in=StatutReservation.bloquants(),
             reservation__date_retrait_prevue__lte=end,
             reservation__date_retour_prevue__gte=now,
         )
