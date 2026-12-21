@@ -522,3 +522,47 @@ class TestComputePartAvailabilityCalendar:
         from inventree_location.stock import MAX_HISTOGRAM_DAYS
 
         assert len(days) == MAX_HISTOGRAM_DAYS
+
+
+@pytest.mark.django_db
+class TestPicJournalierSurUnePeriode:
+    """Sur une période de plusieurs jours, on retient le jour le plus chargé.
+
+    Deux prestations qui ne se croisent jamais ne doivent pas s'additionner
+    simplement parce qu'elles tombent dans la même période.
+    """
+
+    def _periode(self, base):
+        return base["now"], base["now"] + timedelta(days=9)
+
+    def test_prestations_sans_jour_commun_ne_s_additionnent_pas(self, base):
+        part = _make_part("Projecteur", stock=8)
+        _prestation(base, day_offset_start=1, hours=2, part=part, qty=5, nom="Jour 1")
+        _prestation(base, day_offset_start=6, hours=2, part=part, qty=5, nom="Jour 6")
+
+        result = compute_parts_availability([part.pk], *self._periode(base))
+
+        # Pic réel : 5 projecteurs engagés un même jour, donc 3 disponibles.
+        assert result == {part.pk: 3}
+
+    def test_pas_de_fausse_penurie_sur_une_periode_longue(self, base):
+        part = _make_part("Projecteur", stock=8)
+        _prestation(base, day_offset_start=1, hours=2, part=part, qty=5, nom="Jour 1")
+        _prestation(base, day_offset_start=6, hours=2, part=part, qty=5, nom="Jour 6")
+
+        result = compute_stock_availability(
+            *self._periode(base), [{"part_id": part.pk, "quantite": 3}]
+        )
+
+        assert result["has_shortage"] is False
+        assert result["lines"][0]["reserved"] == 5
+
+    def test_prestations_avec_un_jour_commun_s_additionnent(self, base):
+        # Garde-fou : la correction ne doit pas masquer un vrai chevauchement.
+        part = _make_part("Projecteur", stock=8)
+        _prestation(base, day_offset_start=1, hours=50, part=part, qty=5, nom="J1-J3")
+        _prestation(base, day_offset_start=3, hours=2, part=part, qty=5, nom="J3")
+
+        result = compute_parts_availability([part.pk], *self._periode(base))
+
+        assert result == {part.pk: -2}
