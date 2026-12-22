@@ -146,7 +146,7 @@ def compute_part_availability(
     """Disponibilité prévisionnelle d'un article sur une période, au jour entier."""
 
     from .models import RentableItem
-    from .stock import compute_engagement_details
+    from .stock import CarnetDEngagements
 
     rentable_item = RentableItem.objects.filter(part=part).first()
 
@@ -165,14 +165,10 @@ def compute_part_availability(
 
     total_stock = get_part_total_stock(part, rentable_item=rentable_item)
 
-    engagements = compute_engagement_details(
-        [part.pk],
-        start,
-        end,
-        exclude_reservation_id=exclude_resa_id,
-    ).get(part.pk, [])
-
-    reserved = sum(entry["quantite"] for entry in engagements)
+    carnet = CarnetDEngagements.charger(
+        [part.pk], start, end, exclude_reservation_id=exclude_resa_id
+    )
+    reserved = carnet.pic(part.pk, start, end)
     available = total_stock - reserved
     missing = max(requested_quantity - available, 0)
     base = max(total_stock, 1)
@@ -382,6 +378,27 @@ class ContexteDeConflits:
             excluded_forecast_id=exclude_prestation_forecast_id,
         ).get(part_id, [])
 
+    def pic(
+        self,
+        part_id,
+        debut,
+        fin,
+        *,
+        exclude_reservation_id=None,
+        exclude_prestation_forecast_id=None,
+    ) -> int:
+        """Ce que l'article a d'engagé au jour le plus chargé de la fenêtre."""
+
+        from .stock import CarnetDEngagements
+
+        carnet = CarnetDEngagements(
+            self.lignes_par_part.get(part_id, []),
+            exclude_reservation_id=exclude_reservation_id,
+            excluded_forecast_id=exclude_prestation_forecast_id,
+        )
+
+        return carnet.pic(part_id, debut, fin)
+
     def partageurs(self, part_id, debut, fin, *, exclude_reservation_id=None):
         """Les réservations bloquantes qui se partagent l'article sur la période."""
 
@@ -486,7 +503,13 @@ def detect_reservation_conflicts(reservation, contexte=None) -> dict:
         )
 
         total_stock = contexte.stock_de(part_id)
-        reserved = sum(entry["quantite"] for entry in engagements)
+        reserved = contexte.pic(
+            part_id,
+            start,
+            end,
+            exclude_reservation_id=reservation.pk,
+            exclude_prestation_forecast_id=reservation.prestation_id,
+        )
         available = total_stock - reserved
         missing = max(requested - available, 0)
 

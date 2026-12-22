@@ -702,3 +702,37 @@ class TestCoutDuWidgetDeConflits:
         self._semer(60)
 
         assert self._mesurer() == vingt
+
+
+@pytest.mark.django_db
+def test_validation_sur_plusieurs_jours_retient_le_jour_le_plus_charge(stock_setup):
+    """Deux bons qui ne se croisent jamais ne s'additionnent pas à la validation."""
+
+    now = stock_setup["now"]
+    part = Part.objects.create(name="Groupe électrogène")
+    RentableItem.objects.create(part=part, is_rentable=True)
+    mettre_en_stock(part, 2)
+
+    for jour in (1, 6):
+        bon = Reservation.objects.create(
+            prestation=stock_setup["prestation"],
+            demandeur=stock_setup["user"],
+            date_demande=now,
+            statut=StatutReservation.VALIDEE,
+            date_retrait_prevue=now + timedelta(days=jour),
+            date_retour_prevue=now + timedelta(days=jour, hours=2),
+        )
+        LigneReservation.objects.create(reservation=bon, part=part, quantite_demandee=1)
+
+    candidat = Reservation.objects.create(
+        prestation=stock_setup["prestation"],
+        demandeur=stock_setup["user"],
+        date_demande=now,
+        statut=StatutReservation.SOUMISE,
+        date_retrait_prevue=now,
+        date_retour_prevue=now + timedelta(days=9),
+    )
+    LigneReservation.objects.create(reservation=candidat, part=part, quantite_demandee=1)
+
+    # Au pire jour, 1 groupe sur 2 est pris : il en reste un pour le candidat.
+    assert detect_reservation_conflicts(candidat)["has_conflict"] is False

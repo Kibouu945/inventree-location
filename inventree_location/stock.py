@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
@@ -106,6 +107,167 @@ def charger_lignes_engagement(part_ids, date_debut, date_fin) -> list:
     ]
 
 
+@dataclass
+class Engagement:
+    """Ce qu'une prestation retient d'un article : son prévu ou ses bons."""
+
+    prestation_id: int
+    part_id: int
+    prestation_nom: str = ""
+    prevu: int = 0
+    reserve: int = 0
+    numeros: list[str] = field(default_factory=list)
+
+    @property
+    def quantite(self) -> int:
+        """Un bon matérialise le prévisionnel, il ne s'y ajoute pas."""
+
+        return max(self.prevu, self.reserve)
+
+    @property
+    def origine(self) -> str:
+        return "reservations" if self.reserve >= self.prevu else "prevision"
+
+    def en_dict(self) -> dict:
+        """Le format historique, attendu par les vues et les messages de refus."""
+
+        return {
+            "prestation_id": self.prestation_id,
+            "prestation_nom": self.prestation_nom,
+            "quantite": self.quantite,
+            "origine": self.origine,
+            "reservation_numeros": sorted(self.numeros),
+        }
+
+
+class CarnetDEngagements:
+    """Tout ce qui engage des articles, chargé une fois puis interrogé en mémoire.
+
+    Deux questions différentes, deux méthodes :
+    - ``engagements`` : QUI retient l'article pendant la période ;
+    - ``pic`` : COMBIEN au pire jour de la période. Deux prestations qui ne se
+      croisent jamais ne s'additionnent pas.
+    """
+
+    def __init__(
+        self,
+        lignes,
+        *,
+        exclude_prestation_id=None,
+        exclude_reservation_id=None,
+        excluded_forecast_id=None,
+    ):
+        self.lignes = [
+            ligne
+            for ligne in lignes
+            if not self._exclue(
+                ligne,
+                exclude_prestation_id,
+                exclude_reservation_id,
+                excluded_forecast_id,
+            )
+        ]
+
+    @staticmethod
+    def _exclue(ligne, prestation_id, reservation_id, forecast_id) -> bool:
+        if prestation_id is not None and ligne.prestation_id == prestation_id:
+            return True
+
+        if ligne.reservation_id is None:
+            # Le prévisionnel de la prestation dont on exclut le bon : ce bon en
+            # est justement la matérialisation.
+            return forecast_id is not None and ligne.prestation_id == forecast_id
+
+        return reservation_id is not None and ligne.reservation_id == reservation_id
+
+    @classmethod
+    def charger(
+        cls,
+        part_ids,
+        date_debut,
+        date_fin,
+        *,
+        exclude_prestation_id=None,
+        exclude_reservation_id=None,
+    ) -> "CarnetDEngagements":
+        """Charge les engagements des articles sur la période, exclusions faites."""
+
+        from .models import Reservation
+
+        excluded_forecast_id = None
+
+        if exclude_reservation_id is not None:
+            excluded_forecast_id = (
+                Reservation.objects.filter(pk=exclude_reservation_id)
+                .values_list("prestation_id", flat=True)
+                .first()
+            )
+
+        return cls(
+            charger_lignes_engagement(part_ids, date_debut, date_fin),
+            exclude_prestation_id=exclude_prestation_id,
+            exclude_reservation_id=exclude_reservation_id,
+            excluded_forecast_id=excluded_forecast_id,
+        )
+
+    def engagements(self, date_debut, date_fin) -> dict[int, list[Engagement]]:
+        """Par article, les prestations qui le retiennent pendant la période."""
+
+        par_cle: dict[tuple[int, int], Engagement] = {}
+
+        for ligne in self.lignes:
+            if not day_ranges_overlap(date_debut, date_fin, ligne.debut, ligne.fin):
+                continue
+
+            cle = (ligne.prestation_id, ligne.part_id)
+            engagement = par_cle.setdefault(
+                cle,
+                Engagement(ligne.prestation_id, ligne.part_id, ligne.prestation_nom),
+            )
+
+            if ligne.reservation_id is None:
+                engagement.prevu += ligne.quantite
+            else:
+                engagement.reserve += ligne.quantite
+                engagement.numeros.append(ligne.numero)
+
+        resultat: dict[int, list[Engagement]] = {}
+
+        for cle in sorted(par_cle):
+            engagement = par_cle[cle]
+            resultat.setdefault(engagement.part_id, []).append(engagement)
+
+        return resultat
+
+    def engage_le(self, part_id, jour) -> int:
+        """Ce qui est retenu de l'article ce jour-là."""
+
+        return sum(
+            engagement.quantite
+            for engagement in self.engagements(jour, jour).get(part_id, [])
+        )
+
+    def pic(self, part_id, date_debut, date_fin) -> int:
+        """Le jour le plus chargé de la période, et non la somme de la période.
+
+        La charge ne monte que le jour où un engagement commence : on ne teste
+        que ces jours-là, plus le premier jour de la période.
+        """
+
+        debut, fin = _as_date(date_debut), _as_date(date_fin)
+        jours = {debut}
+
+        for ligne in self.lignes:
+            if ligne.part_id != part_id:
+                continue
+            if not day_ranges_overlap(debut, fin, ligne.debut, ligne.fin):
+                continue
+
+            jours.add(max(debut, _as_date(ligne.debut)))
+
+        return max(self.engage_le(part_id, jour) for jour in jours)
+
+
 def reduire_engagements(
     lignes,
     date_debut,
@@ -117,60 +279,17 @@ def reduire_engagements(
 ) -> dict[int, list[dict]]:
     """Réconcilie prévisionnel et réalisé sur une fenêtre, sans toucher la base."""
 
-    forecast: dict[tuple[int, int], int] = {}
-    booked: dict[tuple[int, int], int] = {}
-    noms: dict[int, str] = {}
-    numeros: dict[tuple[int, int], list[str]] = {}
+    carnet = CarnetDEngagements(
+        lignes,
+        exclude_prestation_id=exclude_prestation_id,
+        exclude_reservation_id=exclude_reservation_id,
+        excluded_forecast_id=excluded_forecast_id,
+    )
 
-    for ligne in lignes:
-        if (
-            exclude_prestation_id is not None
-            and ligne.prestation_id == exclude_prestation_id
-        ):
-            continue
-
-        if ligne.reservation_id is None:
-            # Le prévisionnel de la prestation dont on exclut la réservation :
-            # cette réservation en est justement la matérialisation.
-            if (
-                excluded_forecast_id is not None
-                and ligne.prestation_id == excluded_forecast_id
-            ):
-                continue
-        elif (
-            exclude_reservation_id is not None
-            and ligne.reservation_id == exclude_reservation_id
-        ):
-            continue
-
-        if not day_ranges_overlap(date_debut, date_fin, ligne.debut, ligne.fin):
-            continue
-
-        key = (ligne.prestation_id, ligne.part_id)
-        noms[ligne.prestation_id] = ligne.prestation_nom
-
-        if ligne.reservation_id is None:
-            forecast[key] = forecast.get(key, 0) + ligne.quantite
-        else:
-            booked[key] = booked.get(key, 0) + ligne.quantite
-            numeros.setdefault(key, []).append(ligne.numero)
-
-    details: dict[int, list[dict]] = {}
-
-    for key in sorted(set(forecast) | set(booked)):
-        prestation_id, part_id = key
-        prevu = forecast.get(key, 0)
-        reserve = booked.get(key, 0)
-
-        details.setdefault(part_id, []).append({
-            "prestation_id": prestation_id,
-            "prestation_nom": noms.get(prestation_id, ""),
-            "quantite": max(prevu, reserve),
-            "origine": "reservations" if reserve >= prevu else "prevision",
-            "reservation_numeros": sorted(numeros.get(key, [])),
-        })
-
-    return details
+    return {
+        part_id: [engagement.en_dict() for engagement in engagements]
+        for part_id, engagements in carnet.engagements(date_debut, date_fin).items()
+    }
 
 
 def compute_engagement_details(
@@ -183,30 +302,23 @@ def compute_engagement_details(
 ) -> dict[int, list[dict]]:
     """Détail, par article, des prestations qui l'engagent sur la période."""
 
-    from .models import Reservation
-
     part_ids = [int(pid) for pid in part_ids]
 
     if not part_ids:
         return {}
 
-    excluded_forecast_id = None
-
-    if exclude_reservation_id is not None:
-        excluded_forecast_id = (
-            Reservation.objects.filter(pk=exclude_reservation_id)
-            .values_list("prestation_id", flat=True)
-            .first()
-        )
-
-    return reduire_engagements(
-        charger_lignes_engagement(part_ids, date_debut, date_fin),
+    carnet = CarnetDEngagements.charger(
+        part_ids,
         date_debut,
         date_fin,
         exclude_prestation_id=exclude_prestation_id,
         exclude_reservation_id=exclude_reservation_id,
-        excluded_forecast_id=excluded_forecast_id,
     )
+
+    return {
+        part_id: [engagement.en_dict() for engagement in engagements]
+        for part_id, engagements in carnet.engagements(date_debut, date_fin).items()
+    }
 
 
 def compute_engaged_quantities(
@@ -217,9 +329,14 @@ def compute_engaged_quantities(
     exclude_prestation_id=None,
     exclude_reservation_id=None,
 ) -> dict[int, int]:
-    """Quantités déjà engagées par article sur la période, au jour entier."""
+    """Quantités engagées par article au jour le plus chargé de la période."""
 
-    details = compute_engagement_details(
+    part_ids = [int(pid) for pid in part_ids]
+
+    if not part_ids:
+        return {}
+
+    carnet = CarnetDEngagements.charger(
         part_ids,
         date_debut,
         date_fin,
@@ -228,8 +345,8 @@ def compute_engaged_quantities(
     )
 
     return {
-        part_id: sum(entry["quantite"] for entry in entries)
-        for part_id, entries in details.items()
+        part_id: carnet.pic(part_id, date_debut, date_fin)
+        for part_id in carnet.engagements(date_debut, date_fin)
     }
 
 
@@ -376,7 +493,9 @@ def compute_part_availability_calendar(part, date_debut, date_fin) -> list[dict]
 
     end_date = min(end_date, start_date + timedelta(days=MAX_HISTOGRAM_DAYS - 1))
 
-    lignes = charger_lignes_engagement([part.pk], start_date, end_date)
+    carnet = CarnetDEngagements(
+        charger_lignes_engagement([part.pk], start_date, end_date)
+    )
 
     # Un stock nul ne doit pas diviser par zéro, et `tension_level` lit un
     # pourcentage : même base que `compute_part_availability`.
@@ -385,8 +504,7 @@ def compute_part_availability_calendar(part, date_debut, date_fin) -> list[dict]
     current = start_date
 
     while current <= end_date:
-        engagements = reduire_engagements(lignes, current, current).get(part.pk, [])
-        reserved = sum(entry["quantite"] for entry in engagements)
+        reserved = carnet.engage_le(part.pk, current)
         occupation_rate = (reserved / base) * 100
 
         days.append({
