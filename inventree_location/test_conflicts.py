@@ -24,7 +24,7 @@ def test_periods_overlap_conflict():
         qty=1,
         start=date(2026, 6, 10),
         end=date(2026, 6, 15),
-        status="confirmée",
+        status="validee",
     )
 
     conflicts = find_conflicting_reservations(
@@ -44,7 +44,7 @@ def test_periods_overlap_touching_boundaries_conflict():
         qty=1,
         start=date(2026, 6, 5),
         end=date(2026, 6, 10),
-        status="confirmée",
+        status="validee",
     )
 
     conflicts = find_conflicting_reservations(
@@ -64,7 +64,7 @@ def test_existing_reservation_within_candidate_conflict():
         qty=1,
         start=date(2026, 6, 10),
         end=date(2026, 6, 12),
-        status="livrée",
+        status="livree",
     )
 
     conflicts = find_conflicting_reservations(
@@ -84,7 +84,7 @@ def test_candidate_within_existing_reservation_conflict():
         qty=1,
         start=date(2026, 6, 8),
         end=date(2026, 6, 20),
-        status="retournée",
+        status="retournee",
     )
 
     conflicts = find_conflicting_reservations(
@@ -104,7 +104,7 @@ def test_different_part_id_no_conflict():
         qty=1,
         start=date(2026, 6, 10),
         end=date(2026, 6, 15),
-        status="confirmée",
+        status="validee",
     )
 
     conflicts = find_conflicting_reservations(
@@ -144,7 +144,7 @@ def test_datetime_inputs_overlap():
         qty=1,
         start=datetime(2026, 6, 10, 14, 0),
         end=datetime(2026, 6, 15, 10, 0),
-        status="confirmée",
+        status="validee",
     )
 
     conflicts = find_conflicting_reservations(
@@ -164,7 +164,7 @@ def test_exclude_reservation():
         qty=1,
         start=date(2026, 6, 10),
         end=date(2026, 6, 20),
-        status="livrée",
+        status="livree",
     )
 
     conflicts = find_conflicting_reservations(

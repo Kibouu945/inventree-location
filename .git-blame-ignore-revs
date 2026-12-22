@@ -1,0 +1,6 @@
+# Commits that only reformat or rename, without changing behaviour.
+# `git blame` skips them, so each line keeps its real author.
+# Enable locally once: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# style: stock and conflicts code translated to English (renames, docstrings, comments)
+1b4b459a7b71265938542ec2cd872b493f915fdb

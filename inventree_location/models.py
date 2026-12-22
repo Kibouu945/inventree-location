@@ -1,9 +1,11 @@
 """Modèles Django du plugin InvenTreeLocation (zone MVP, schéma DB-01 v2)."""
 
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
+from django.db.models import Sum
 from django.db.models.functions import Cast, Substr
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
@@ -53,6 +55,12 @@ class StatutReservation(models.TextChoices):
     LIVREE = "livree", _("Livrée")
     RETOURNEE = "retournee", _("Retournée")
     CLOTUREE = "cloturee", _("Clôturée")
+
+    @classmethod
+    def blocking(cls) -> list[str]:
+        """Return the statuses that hold stock: validated and not closed yet."""
+
+        return [cls.VALIDEE, cls.LIVREE, cls.RETOURNEE]
 
 
 class EtatLivraison(models.TextChoices):
@@ -514,8 +522,53 @@ class Lieu(TimestampedModel):
         return self.nom
 
 
+def day_bounds(first_day, last_day, margin=timedelta(days=1)):
+    """Return the datetime bounds of a range of days, to filter the raw column.
+
+    Comparing the column as is, rather than its date through ``__date``, lets
+    the database use the index. The margin covers time zone offsets; the exact
+    per-day computation is done afterwards, on what the database returned.
+    """
+
+    lower = timezone.make_aware(datetime.combine(first_day - margin, time.min))
+    upper = timezone.make_aware(
+        datetime.combine(last_day + margin + timedelta(days=1), time.min)
+    )
+    return lower, upper
+
+
+class LignePrestationQuerySet(models.QuerySet):
+    """The forecast of the prestations, filtered and aggregated by the database."""
+
+    def in_period(self, first_day, last_day):
+        """Return the lines of the prestations that touch the range of days."""
+
+        lower, upper = day_bounds(first_day, last_day)
+        return self.filter(
+            prestation__date_fin__gte=lower,
+            prestation__date_debut__lt=upper,
+        )
+
+    def forecast(self):
+        """Return the planned quantity per prestation and part, summed in SQL."""
+
+        return (
+            self.order_by()
+            .values(
+                "part_id",
+                "prestation_id",
+                "prestation__nom",
+                "prestation__date_debut",
+                "prestation__date_fin",
+            )
+            .annotate(total=Sum("quantite"))
+        )
+
+
 class LignePrestation(TimestampedModel):
     """Article (Part natif) et quantité nécessaires à une prestation (RES-09)."""
+
+    objects = LignePrestationQuerySet.as_manager()
 
     prestation = models.ForeignKey(
         Prestation,
@@ -693,8 +746,50 @@ class Reservation(TimestampedModel):
         raise IntegrityError("Impossible de générer un numéro de réservation unique.")
 
 
+class LigneReservationQuerySet(models.QuerySet):
+    """What the reservations hold, filtered and aggregated by the database."""
+
+    def blocking(self):
+        """Return the lines of the reservations that hold stock, dates known."""
+
+        return self.filter(
+            reservation__statut__in=StatutReservation.blocking(),
+            reservation__date_retrait_prevue__isnull=False,
+            reservation__date_retour_prevue__isnull=False,
+        )
+
+    def in_period(self, first_day, last_day):
+        """Return the lines of the reservations whose outing touches the range."""
+
+        lower, upper = day_bounds(first_day, last_day)
+        return self.filter(
+            reservation__date_retour_prevue__gte=lower,
+            reservation__date_retrait_prevue__lt=upper,
+        )
+
+    def booked_per_reservation(self):
+        """Return the held quantity per reservation and part, summed in SQL."""
+
+        return (
+            self.order_by()
+            .values(
+                "part_id",
+                "reservation_id",
+                "reservation__numero",
+                "reservation__statut",
+                "reservation__prestation_id",
+                "reservation__prestation__nom",
+                "reservation__date_retrait_prevue",
+                "reservation__date_retour_prevue",
+            )
+            .annotate(total=Sum("quantite_demandee"))
+        )
+
+
 class LigneReservation(TimestampedModel):
     """Détail d'une réservation : un Part natif et ses quantités."""
+
+    objects = LigneReservationQuerySet.as_manager()
 
     reservation = models.ForeignKey(
         Reservation,

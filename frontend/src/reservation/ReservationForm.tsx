@@ -22,17 +22,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { DateTimeField, finSuivantLeDebut } from '../DateTimeField';
 import {
   buildReservationPayload,
-  type ConflitArticle,
-  conflitsDuPreview,
-  conflitsParArticle,
+  conflictsByPart,
+  conflictsFromPreview,
   emptyReservationValues,
   enrichLignesFromCatalog,
   isReservationEditable,
-  type LignePreviewStock,
+  type PartConflict,
   prestationDefaults,
   readOnlyReason,
   removeLigne,
   reservationToFormValues,
+  type StockPreviewLine,
   upsertLigne,
   validateReservationValues
 } from './formLogic';
@@ -56,13 +56,13 @@ const STOCK_PREVIEW_URL =
 /** Charge utile de `reservations/<pk>/conflicts/`. */
 interface ReponseConflits {
   has_conflict: boolean;
-  conflicts: ConflitArticle[];
+  conflicts: PartConflict[];
 }
 
 /** Charge utile de `prestations/stock-preview/`. */
 interface StockPreview {
   has_shortage: boolean;
-  lines: LignePreviewStock[];
+  lines: StockPreviewLine[];
 }
 const PRESTATIONS_URL = '/plugin/inventree-location/prestations/';
 const USERS_URL = '/plugin/inventree-location/users/';
@@ -143,7 +143,7 @@ function IndicateurStock({
   conflit,
   virtuel
 }: {
-  conflit?: ConflitArticle;
+  conflit?: PartConflict;
   virtuel?: boolean;
 }) {
   if (virtuel) {
@@ -301,8 +301,8 @@ export function ReservationForm({
   );
 
   const conflits = isEdit
-    ? conflitsParArticle(conflitsQuery.data?.conflicts)
-    : conflitsParArticle(conflitsDuPreview(previewQuery.data?.lines));
+    ? conflictsByPart(conflitsQuery.data?.conflicts)
+    : conflictsByPart(conflictsFromPreview(previewQuery.data?.lines));
 
   const prestationsQuery = useQuery<Page<Prestation>>(
     {
