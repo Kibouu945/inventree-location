@@ -15,10 +15,10 @@ from rest_framework import serializers
 from .conflicts import (
     detect_location_reservation_conflicts,
     detect_reservation_conflicts,
-    message_de_refus,
+    refusal_message,
     register_location_conflict_history,
     register_stock_conflict_history,
-    verrouiller_les_articles,
+    lock_parts,
 )
 from .execution import quantite_deposee, quantite_restant_a_livrer
 from .models import (
@@ -772,12 +772,12 @@ class ReservationSerializer(serializers.ModelSerializer):
         if reservation.statut != StatutReservation.VALIDEE or reservation.forced:
             return
 
-        verrouiller_les_articles(reservation)
+        lock_parts(reservation)
         conflict_result = detect_reservation_conflicts(reservation)
 
         if conflict_result["has_conflict"]:
             raise serializers.ValidationError({
-                "detail": message_de_refus(conflict_result),
+                "detail": refusal_message(conflict_result),
                 "conflicts": conflict_result["conflicts"],
             })
 

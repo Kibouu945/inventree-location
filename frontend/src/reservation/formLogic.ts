@@ -324,8 +324,8 @@ export function rechercheServeur(
   return terme;
 }
 
-/** Conflit de stock sur un article, tel que le serveur le rend. */
-export interface ConflitArticle {
+/** A stock conflict on one part, as the server returns it. */
+export interface PartConflict {
   part_id: number;
   part_name: string;
   requested_quantity: number;
@@ -334,24 +334,24 @@ export interface ConflitArticle {
 }
 
 /**
- * Les conflits rangés par article, pour marquer les lignes du tableau : le
- * client veut voir sur *quel* article porte le blocage, pas seulement qu'il y
- * en a un (recette).
+ * Index the conflicts by part, to flag the rows of the table: the customer
+ * wants to see *which* part blocks, not only that something does (acceptance
+ * testing).
  */
-export function conflitsParArticle(
-  conflits: ConflitArticle[] | undefined | null
-): Record<number, ConflitArticle> {
-  const parArticle: Record<number, ConflitArticle> = {};
+export function conflictsByPart(
+  conflicts: PartConflict[] | undefined | null
+): Record<number, PartConflict> {
+  const byPart: Record<number, PartConflict> = {};
 
-  for (const conflit of conflits ?? []) {
-    parArticle[conflit.part_id] = conflit;
+  for (const conflict of conflicts ?? []) {
+    byPart[conflict.part_id] = conflict;
   }
 
-  return parArticle;
+  return byPart;
 }
 
-/** Ligne du calcul de disponibilité « avant enregistrement » (STK-01). */
-export interface LignePreviewStock {
+/** One line of the "before saving" availability computation (STK-01). */
+export interface StockPreviewLine {
   part_id: number;
   part_name: string;
   requested: number;
@@ -361,21 +361,20 @@ export interface LignePreviewStock {
 }
 
 /**
- * Ramène les lignes en pénurie du calcul « avant enregistrement » au format
- * des conflits : les deux chemins alimentent le même indicateur, un
- * bon tout neuf n'a pas encore d'identifiant à donner au point d'entrée
- * `conflicts`.
+ * Convert the short lines of the "before saving" computation to the conflict
+ * format: both paths feed the same indicator, and a brand new reservation has
+ * no id yet to give to the `conflicts` endpoint.
  */
-export function conflitsDuPreview(
-  lignes: LignePreviewStock[] | undefined | null
-): ConflitArticle[] {
-  return (lignes ?? [])
-    .filter((ligne) => ligne.shortage)
-    .map((ligne) => ({
-      part_id: ligne.part_id,
-      part_name: ligne.part_name,
-      requested_quantity: ligne.requested,
-      available_quantity: ligne.available,
-      missing_quantity: ligne.missing
+export function conflictsFromPreview(
+  lines: StockPreviewLine[] | undefined | null
+): PartConflict[] {
+  return (lines ?? [])
+    .filter((line) => line.shortage)
+    .map((line) => ({
+      part_id: line.part_id,
+      part_name: line.part_name,
+      requested_quantity: line.requested,
+      available_quantity: line.available,
+      missing_quantity: line.missing
     }));
 }

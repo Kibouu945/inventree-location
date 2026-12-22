@@ -1,4 +1,4 @@
-"""STK-01 — Calcul du stock disponible au jour entier."""
+"""STK-01: stock availability computed per whole day."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .conflicts import (
 
 
 def _as_date(value) -> date:
-    """Ramène une date/heure (objet ou chaîne ISO) au jour entier."""
+    """Reduce a date, a datetime or an ISO string to its calendar day."""
 
     if isinstance(value, datetime):
         return value.date()
@@ -24,7 +24,7 @@ def _as_date(value) -> date:
     if isinstance(value, date):
         return value
 
-    # Chaîne ISO issue d'une requête (preview stock avant sauvegarde).
+    # ISO string coming from a request (stock preview before saving).
     text = str(value).strip()
     normalized = text.replace("Z", "+00:00")
 
@@ -35,27 +35,27 @@ def _as_date(value) -> date:
 
 
 def day_ranges_overlap(start_a, end_a, start_b, end_b) -> bool:
-    """Vrai si les deux plages se chevauchent au jour entier (bornes incluses)."""
+    """Return True if both ranges share at least one whole day (bounds included)."""
 
     return _as_date(start_a) <= _as_date(end_b) and _as_date(end_a) >= _as_date(start_b)
 
 
-class LigneDEngagement(NamedTuple):
-    """Une quantité retenue sur une période, prévisionnelle ou réservée."""
+class CommitmentLine(NamedTuple):
+    """A quantity held over a period, either forecast or booked."""
 
     part_id: int
     prestation_id: int
-    prestation_nom: str
-    quantite: int
-    debut: object
-    fin: object
+    prestation_name: str
+    quantity: int
+    start: object
+    end: object
     reservation_id: int | None
-    numero: str
-    statut: str
+    number: str
+    status: str
 
 
-def charger_lignes_engagement(part_ids, date_debut, date_fin) -> list:
-    """Charge en deux requêtes agrégées tout ce qui engage ces articles."""
+def load_commitment_lines(part_ids, start, end) -> list[CommitmentLine]:
+    """Load, in two aggregated queries, everything that holds these parts."""
 
     from .models import LignePrestation, LigneReservation
 
@@ -64,104 +64,110 @@ def charger_lignes_engagement(part_ids, date_debut, date_fin) -> list:
     if not part_ids:
         return []
 
-    debut, fin = _as_date(date_debut), _as_date(date_fin)
+    first_day, last_day = _as_date(start), _as_date(end)
 
-    previsionnel = (
+    forecast = (
         LignePrestation.objects.filter(part_id__in=part_ids)
-        .sur_periode(debut, fin)
-        .previsionnel()
+        .in_period(first_day, last_day)
+        .forecast()
     )
-    reserve = (
+    booked = (
         LigneReservation.objects.filter(part_id__in=part_ids)
-        .bloquantes()
-        .sur_periode(debut, fin)
-        .engage_par_bon()
+        .blocking()
+        .in_period(first_day, last_day)
+        .booked_per_reservation()
     )
 
     return [
-        LigneDEngagement(
-            part_id=ligne["part_id"],
-            prestation_id=ligne["prestation_id"],
-            prestation_nom=ligne["prestation__nom"],
-            quantite=ligne["total"],
-            debut=ligne["prestation__date_debut"],
-            fin=ligne["prestation__date_fin"],
+        CommitmentLine(
+            part_id=row["part_id"],
+            prestation_id=row["prestation_id"],
+            prestation_name=row["prestation__nom"],
+            quantity=row["total"],
+            start=row["prestation__date_debut"],
+            end=row["prestation__date_fin"],
             reservation_id=None,
-            numero="",
-            statut="",
+            number="",
+            status="",
         )
-        for ligne in previsionnel
+        for row in forecast
     ] + [
-        LigneDEngagement(
-            part_id=ligne["part_id"],
-            prestation_id=ligne["reservation__prestation_id"],
-            prestation_nom=ligne["reservation__prestation__nom"],
-            quantite=ligne["total"],
-            debut=ligne["reservation__date_retrait_prevue"],
-            fin=ligne["reservation__date_retour_prevue"],
-            reservation_id=ligne["reservation_id"],
-            numero=ligne["reservation__numero"],
-            statut=ligne["reservation__statut"],
+        CommitmentLine(
+            part_id=row["part_id"],
+            prestation_id=row["reservation__prestation_id"],
+            prestation_name=row["reservation__prestation__nom"],
+            quantity=row["total"],
+            start=row["reservation__date_retrait_prevue"],
+            end=row["reservation__date_retour_prevue"],
+            reservation_id=row["reservation_id"],
+            number=row["reservation__numero"],
+            status=row["reservation__statut"],
         )
-        for ligne in reserve
+        for row in booked
     ]
 
 
 @dataclass
-class Engagement:
-    """Ce qu'une prestation retient d'un article : son prévu ou ses bons."""
+class Commitment:
+    """What a prestation holds of a part: its forecast or its reservations."""
 
     prestation_id: int
     part_id: int
-    prestation_nom: str = ""
-    prevu: int = 0
-    reserve: int = 0
-    numeros: list[str] = field(default_factory=list)
+    prestation_name: str = ""
+    forecast: int = 0
+    booked: int = 0
+    reservation_numbers: list[str] = field(default_factory=list)
 
     @property
-    def quantite(self) -> int:
-        """Un bon matérialise le prévisionnel, il ne s'y ajoute pas."""
+    def quantity(self) -> int:
+        """A reservation fulfils the forecast: it replaces it, it does not add up."""
 
-        return max(self.prevu, self.reserve)
+        return max(self.forecast, self.booked)
 
     @property
-    def origine(self) -> str:
-        return "reservations" if self.reserve >= self.prevu else "prevision"
+    def origin(self) -> str:
+        """Which side sets the quantity: the reservations or the forecast."""
 
-    def en_dict(self) -> dict:
-        """Le format historique, attendu par les vues et les messages de refus."""
+        return "reservations" if self.booked >= self.forecast else "prevision"
+
+    def as_dict(self) -> dict:
+        """Serialize to the API payload.
+
+        The keys stay in French: they are part of the JSON contract read by the
+        front end and by the refusal messages.
+        """
 
         return {
             "prestation_id": self.prestation_id,
-            "prestation_nom": self.prestation_nom,
-            "quantite": self.quantite,
-            "origine": self.origine,
-            "reservation_numeros": sorted(self.numeros),
+            "prestation_nom": self.prestation_name,
+            "quantite": self.quantity,
+            "origine": self.origin,
+            "reservation_numeros": sorted(self.reservation_numbers),
         }
 
 
-class CarnetDEngagements:
-    """Tout ce qui engage des articles, chargé une fois puis interrogé en mémoire.
+class CommitmentLedger:
+    """Everything that holds some parts, loaded once and then queried in memory.
 
-    Deux questions différentes, deux méthodes :
-    - ``engagements`` : QUI retient l'article pendant la période ;
-    - ``pic`` : COMBIEN au pire jour de la période. Deux prestations qui ne se
-      croisent jamais ne s'additionnent pas.
+    Two different questions, two methods:
+    - ``commitments``: WHO holds the part during the period;
+    - ``peak``: HOW MANY are held on the busiest day of the period. Two
+      prestations that never meet do not add up.
     """
 
     def __init__(
         self,
-        lignes,
+        lines,
         *,
         exclude_prestation_id=None,
         exclude_reservation_id=None,
         excluded_forecast_id=None,
     ):
-        self.lignes = [
-            ligne
-            for ligne in lignes
-            if not self._exclue(
-                ligne,
+        self.lines = [
+            line
+            for line in lines
+            if not self._is_excluded(
+                line,
                 exclude_prestation_id,
                 exclude_reservation_id,
                 excluded_forecast_id,
@@ -169,28 +175,30 @@ class CarnetDEngagements:
         ]
 
     @staticmethod
-    def _exclue(ligne, prestation_id, reservation_id, forecast_id) -> bool:
-        if prestation_id is not None and ligne.prestation_id == prestation_id:
+    def _is_excluded(line, prestation_id, reservation_id, forecast_id) -> bool:
+        """Return True if the line must be ignored by this ledger."""
+
+        if prestation_id is not None and line.prestation_id == prestation_id:
             return True
 
-        if ligne.reservation_id is None:
-            # Le prévisionnel de la prestation dont on exclut le bon : ce bon en
-            # est justement la matérialisation.
-            return forecast_id is not None and ligne.prestation_id == forecast_id
+        if line.reservation_id is None:
+            # The forecast of the prestation whose reservation is excluded: that
+            # reservation is precisely what fulfils it.
+            return forecast_id is not None and line.prestation_id == forecast_id
 
-        return reservation_id is not None and ligne.reservation_id == reservation_id
+        return reservation_id is not None and line.reservation_id == reservation_id
 
     @classmethod
-    def charger(
+    def load(
         cls,
         part_ids,
-        date_debut,
-        date_fin,
+        start,
+        end,
         *,
         exclude_prestation_id=None,
         exclude_reservation_id=None,
-    ) -> "CarnetDEngagements":
-        """Charge les engagements des articles sur la période, exclusions faites."""
+    ) -> CommitmentLedger:
+        """Load the commitments of the parts over the period, exclusions applied."""
 
         from .models import Reservation
 
@@ -204,160 +212,160 @@ class CarnetDEngagements:
             )
 
         return cls(
-            charger_lignes_engagement(part_ids, date_debut, date_fin),
+            load_commitment_lines(part_ids, start, end),
             exclude_prestation_id=exclude_prestation_id,
             exclude_reservation_id=exclude_reservation_id,
             excluded_forecast_id=excluded_forecast_id,
         )
 
-    def engagements(self, date_debut, date_fin) -> dict[int, list[Engagement]]:
-        """Par article, les prestations qui le retiennent pendant la période."""
+    def commitments(self, start, end) -> dict[int, list[Commitment]]:
+        """Return, per part, the prestations that hold it during the period."""
 
-        par_cle: dict[tuple[int, int], Engagement] = {}
+        by_key: dict[tuple[int, int], Commitment] = {}
 
-        for ligne in self.lignes:
-            if not day_ranges_overlap(date_debut, date_fin, ligne.debut, ligne.fin):
+        for line in self.lines:
+            if not day_ranges_overlap(start, end, line.start, line.end):
                 continue
 
-            cle = (ligne.prestation_id, ligne.part_id)
-            engagement = par_cle.setdefault(
-                cle,
-                Engagement(ligne.prestation_id, ligne.part_id, ligne.prestation_nom),
+            key = (line.prestation_id, line.part_id)
+            commitment = by_key.setdefault(
+                key,
+                Commitment(line.prestation_id, line.part_id, line.prestation_name),
             )
 
-            if ligne.reservation_id is None:
-                engagement.prevu += ligne.quantite
+            if line.reservation_id is None:
+                commitment.forecast += line.quantity
             else:
-                engagement.reserve += ligne.quantite
-                engagement.numeros.append(ligne.numero)
+                commitment.booked += line.quantity
+                commitment.reservation_numbers.append(line.number)
 
-        resultat: dict[int, list[Engagement]] = {}
+        result: dict[int, list[Commitment]] = {}
 
-        for cle in sorted(par_cle):
-            engagement = par_cle[cle]
-            resultat.setdefault(engagement.part_id, []).append(engagement)
+        for key in sorted(by_key):
+            commitment = by_key[key]
+            result.setdefault(commitment.part_id, []).append(commitment)
 
-        return resultat
+        return result
 
-    def engage_le(self, part_id, jour) -> int:
-        """Ce qui est retenu de l'article ce jour-là."""
+    def committed_on(self, part_id, day) -> int:
+        """Return the quantity of the part held on that day."""
 
         return sum(
-            engagement.quantite
-            for engagement in self.engagements(jour, jour).get(part_id, [])
+            commitment.quantity
+            for commitment in self.commitments(day, day).get(part_id, [])
         )
 
-    def pic(self, part_id, date_debut, date_fin) -> int:
-        """Le jour le plus chargé de la période, et non la somme de la période.
+    def peak(self, part_id, start, end) -> int:
+        """Return the load of the busiest day of the period, not its sum.
 
-        La charge ne monte que le jour où un engagement commence : on ne teste
-        que ces jours-là, plus le premier jour de la période.
+        The load only rises on a day when a commitment starts, so only those
+        days are checked, plus the first day of the period.
         """
 
-        debut, fin = _as_date(date_debut), _as_date(date_fin)
-        jours = {debut}
+        first_day, last_day = _as_date(start), _as_date(end)
+        days = {first_day}
 
-        for ligne in self.lignes:
-            if ligne.part_id != part_id:
+        for line in self.lines:
+            if line.part_id != part_id:
                 continue
-            if not day_ranges_overlap(debut, fin, ligne.debut, ligne.fin):
+            if not day_ranges_overlap(first_day, last_day, line.start, line.end):
                 continue
 
-            jours.add(max(debut, _as_date(ligne.debut)))
+            days.add(max(first_day, _as_date(line.start)))
 
-        return max(self.engage_le(part_id, jour) for jour in jours)
+        return max(self.committed_on(part_id, day) for day in days)
 
 
-def reduire_engagements(
-    lignes,
-    date_debut,
-    date_fin,
+def reduce_commitments(
+    lines,
+    start,
+    end,
     *,
     exclude_prestation_id=None,
     exclude_reservation_id=None,
     excluded_forecast_id=None,
 ) -> dict[int, list[dict]]:
-    """Réconcilie prévisionnel et réalisé sur une fenêtre, sans toucher la base."""
+    """Reconcile forecast and bookings over a window, without querying the DB."""
 
-    carnet = CarnetDEngagements(
-        lignes,
+    ledger = CommitmentLedger(
+        lines,
         exclude_prestation_id=exclude_prestation_id,
         exclude_reservation_id=exclude_reservation_id,
         excluded_forecast_id=excluded_forecast_id,
     )
 
     return {
-        part_id: [engagement.en_dict() for engagement in engagements]
-        for part_id, engagements in carnet.engagements(date_debut, date_fin).items()
+        part_id: [commitment.as_dict() for commitment in commitments]
+        for part_id, commitments in ledger.commitments(start, end).items()
     }
 
 
 def compute_engagement_details(
     part_ids,
-    date_debut,
-    date_fin,
+    start,
+    end,
     *,
     exclude_prestation_id=None,
     exclude_reservation_id=None,
 ) -> dict[int, list[dict]]:
-    """Détail, par article, des prestations qui l'engagent sur la période."""
+    """Return, per part, the prestations that hold it during the period."""
 
     part_ids = [int(pid) for pid in part_ids]
 
     if not part_ids:
         return {}
 
-    carnet = CarnetDEngagements.charger(
+    ledger = CommitmentLedger.load(
         part_ids,
-        date_debut,
-        date_fin,
+        start,
+        end,
         exclude_prestation_id=exclude_prestation_id,
         exclude_reservation_id=exclude_reservation_id,
     )
 
     return {
-        part_id: [engagement.en_dict() for engagement in engagements]
-        for part_id, engagements in carnet.engagements(date_debut, date_fin).items()
+        part_id: [commitment.as_dict() for commitment in commitments]
+        for part_id, commitments in ledger.commitments(start, end).items()
     }
 
 
 def compute_engaged_quantities(
     part_ids,
-    date_debut,
-    date_fin,
+    start,
+    end,
     *,
     exclude_prestation_id=None,
     exclude_reservation_id=None,
 ) -> dict[int, int]:
-    """Quantités engagées par article au jour le plus chargé de la période."""
+    """Return the quantity held per part on the busiest day of the period."""
 
     part_ids = [int(pid) for pid in part_ids]
 
     if not part_ids:
         return {}
 
-    carnet = CarnetDEngagements.charger(
+    ledger = CommitmentLedger.load(
         part_ids,
-        date_debut,
-        date_fin,
+        start,
+        end,
         exclude_prestation_id=exclude_prestation_id,
         exclude_reservation_id=exclude_reservation_id,
     )
 
     return {
-        part_id: carnet.pic(part_id, date_debut, date_fin)
-        for part_id in carnet.engagements(date_debut, date_fin)
+        part_id: ledger.peak(part_id, start, end)
+        for part_id in ledger.commitments(start, end)
     }
 
 
 def compute_stock_availability(
-    date_debut,
-    date_fin,
+    start,
+    end,
     requested_lines,
     exclude_prestation_id=None,
     exclude_reservation_id=None,
 ) -> dict:
-    """Disponibilité au jour de chaque article demandé."""
+    """Return the per-day availability of each requested part."""
 
     from part.models import Part
 
@@ -378,14 +386,14 @@ def compute_stock_availability(
 
     reserved_by_part = compute_engaged_quantities(
         part_ids,
-        date_debut,
-        date_fin,
+        start,
+        end,
         exclude_prestation_id=exclude_prestation_id,
         exclude_reservation_id=exclude_reservation_id,
     )
 
-    # Le stock de tous les articles en une requête.
-    stock_par_part = get_parts_total_stock(parts.values())
+    # The stock of every part in a single query.
+    stock_by_part = get_parts_total_stock(parts.values())
 
     result_lines = []
     has_shortage = False
@@ -395,12 +403,12 @@ def compute_stock_availability(
         requested = line["quantite"]
         rentable = rentables.get(part_id)
 
-        # Les articles virtuels n'ont pas de stock physique à arbitrer.
+        # Virtual parts have no physical stock to arbitrate.
         if rentable is not None and rentable.is_virtual:
             continue
 
         part = parts.get(part_id)
-        total_stock = stock_par_part.get(part_id, 0)
+        total_stock = stock_by_part.get(part_id, 0)
         reserved = reserved_by_part.get(part_id, 0)
         available = total_stock - reserved
         shortage = requested > available
@@ -424,28 +432,28 @@ def compute_stock_availability(
 
 def compute_parts_availability(
     part_ids,
-    date_debut=None,
-    date_fin=None,
+    start=None,
+    end=None,
     exclude_prestation_id=None,
     exclude_reservation_id=None,
 ) -> dict[int, int]:
-    """Disponibilité au jour d'un ensemble de parts, hors prestation existante."""
+    """Return the per-day availability of a set of parts, excluding a prestation."""
 
     part_ids = [int(pid) for pid in part_ids]
 
     if not part_ids:
         return {}
 
-    if date_debut is None or date_fin is None:
+    if start is None or end is None:
         today = timezone.localdate()
-        date_debut = date_debut or today
-        date_fin = date_fin or today
+        start = start or today
+        end = end or today
 
     requested_lines = [{"part_id": pid, "quantite": 0} for pid in part_ids]
 
     result = compute_stock_availability(
-        date_debut,
-        date_fin,
+        start,
+        end,
         requested_lines,
         exclude_prestation_id=exclude_prestation_id,
         exclude_reservation_id=exclude_reservation_id,
@@ -455,17 +463,17 @@ def compute_parts_availability(
 
 
 def compute_prestation_stock(prestation) -> dict:
-    """Disponibilité au jour des articles d'une prestation enregistrée."""
+    """Return the per-day availability of the parts of a saved prestation."""
 
-    lignes = [
-        {"part_id": ligne.part_id, "quantite": ligne.quantite}
-        for ligne in prestation.lignes_prestation.all()
+    lines = [
+        {"part_id": line.part_id, "quantite": line.quantite}
+        for line in prestation.lignes_prestation.all()
     ]
 
     return compute_stock_availability(
         prestation.date_debut,
         prestation.date_fin,
-        lignes,
+        lines,
         exclude_prestation_id=prestation.pk,
     )
 
@@ -473,8 +481,8 @@ def compute_prestation_stock(prestation) -> dict:
 MAX_HISTOGRAM_DAYS = 92
 
 
-def compute_part_availability_calendar(part, date_debut, date_fin) -> list[dict]:
-    """Disponibilité d'un article jour par jour, pour l'histogramme (CDC §99)."""
+def compute_part_availability_calendar(part, start, end) -> list[dict]:
+    """Return the availability of a part day by day, for the histogram."""
 
     from .models import RentableItem
 
@@ -485,26 +493,24 @@ def compute_part_availability_calendar(part, date_debut, date_fin) -> list[dict]
 
     total_stock = get_part_total_stock(part, rentable_item=rentable_item)
 
-    start_date = _as_date(date_debut)
-    end_date = _as_date(date_fin)
+    start_date = _as_date(start)
+    end_date = _as_date(end)
 
     if end_date < start_date:
         start_date, end_date = end_date, start_date
 
     end_date = min(end_date, start_date + timedelta(days=MAX_HISTOGRAM_DAYS - 1))
 
-    carnet = CarnetDEngagements(
-        charger_lignes_engagement([part.pk], start_date, end_date)
-    )
+    ledger = CommitmentLedger(load_commitment_lines([part.pk], start_date, end_date))
 
-    # Un stock nul ne doit pas diviser par zéro, et `tension_level` lit un
-    # pourcentage : même base que `compute_part_availability`.
+    # A zero stock must not divide by zero, and `tension_level` reads a
+    # percentage: same base as `compute_part_availability`.
     base = max(total_stock, 1)
     days = []
     current = start_date
 
     while current <= end_date:
-        reserved = carnet.engage_le(part.pk, current)
+        reserved = ledger.committed_on(part.pk, current)
         occupation_rate = (reserved / base) * 100
 
         days.append({

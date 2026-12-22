@@ -80,6 +80,20 @@ exclude = [
 
 src=["inventree_location"]
 
+# Coding standard: PEP 8 naming (N) and docstrings (D) are enforced module by
+# module, as each module is migrated to English (see CONTRIBUTING.md).
+[tool.ruff.lint]
+extend-select = ["N", "D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+
+[tool.ruff.lint.per-file-ignores]
+# Modules not migrated yet: naming and docstrings are not enforced there.
+"!inventree_location/{stock,conflicts}.py" = ["N", "D"]
+# Blank line after a docstring and __init__ docstrings: house style.
+"inventree_location/{stock,conflicts}.py" = ["D202", "D107"]
+
 [tool.pytest.ini_options]
 testpaths = ["inventree_location", "tests"]
 pythonpath = [".", "tests"]

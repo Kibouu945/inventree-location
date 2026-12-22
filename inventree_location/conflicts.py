@@ -1,3 +1,5 @@
+"""Stock and place conflicts between reservations (US-03 / SCRUM-76)."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,13 +9,15 @@ from typing import Iterable, List, Optional, Union
 from django.utils import timezone
 
 DateOrDateTime = Union[date, datetime]
-# Miroir de StatutReservation.bloquants() pour l'algorithme en mémoire, qui ne
-# charge pas les modèles. Un test vérifie que les deux restent identiques.
+# Mirror of StatutReservation.blocking() for the in-memory algorithm, which does
+# not load the models. A test checks that both stay identical.
 CONFLICT_STATUSES = frozenset({"validee", "livree", "retournee"})
 
 
 @dataclass(frozen=True)
 class ReservationRecord:
+    """A reservation reduced to what the in-memory algorithm needs."""
+
     id: int
     part_id: int
     qty: int
@@ -23,6 +27,8 @@ class ReservationRecord:
 
 
 def normalize_to_datetime(value: DateOrDateTime, *, end: bool = False) -> datetime:
+    """Turn a date or a datetime into an aware datetime (end of day if ``end``)."""
+
     if isinstance(value, datetime):
         dt = value
     else:
@@ -40,6 +46,8 @@ def periods_overlap(
     start_b: DateOrDateTime,
     end_b: DateOrDateTime,
 ) -> bool:
+    """Return True if both periods overlap, bounds included."""
+
     start_a = normalize_to_datetime(start_a)
     end_a = normalize_to_datetime(end_a, end=True)
     start_b = normalize_to_datetime(start_b)
@@ -52,7 +60,7 @@ def to_day_period(
     start: DateOrDateTime,
     end: DateOrDateTime,
 ) -> tuple[datetime, datetime]:
-    """Normalise une période en bornes jour entier."""
+    """Widen a period to whole-day bounds."""
 
     start_dt = normalize_to_datetime(start)
     end_dt = normalize_to_datetime(end, end=True)
@@ -70,6 +78,8 @@ def find_conflicting_reservations(
     end: DateOrDateTime,
     exclude_resa_id: Optional[int] = None,
 ) -> List[ReservationRecord]:
+    """Return the blocking reservations of the part that overlap the period."""
+
     conflicts: List[ReservationRecord] = []
 
     for reservation in reservations:
@@ -92,6 +102,8 @@ def compute_conflicts(
     end: DateOrDateTime,
     exclude_resa_id: Optional[int] = None,
 ) -> List:
+    """Return the overlapping blocking reservations of the part, from the DB."""
+
     period_start, period_end = to_day_period(start, end)
 
     if period_start > period_end:
@@ -101,7 +113,7 @@ def compute_conflicts(
 
     reservations = Reservation.objects.filter(
         lignes__part_id=part_id,
-        statut__in=StatutReservation.bloquants(),
+        statut__in=StatutReservation.blocking(),
         date_retrait_prevue__isnull=False,
         date_retour_prevue__isnull=False,
     ).distinct()
@@ -122,7 +134,7 @@ def compute_conflicts(
 
 
 def tension_level(occupation_rate: float) -> str:
-    """Retourne le code couleur de tension selon le ratio d'occupation."""
+    """Return the tension colour code for an occupation rate."""
 
     if occupation_rate > 98:
         return "red"
@@ -143,10 +155,10 @@ def compute_part_availability(
     *,
     exclude_resa_id: Optional[int] = None,
 ) -> dict:
-    """Disponibilité prévisionnelle d'un article sur une période, au jour entier."""
+    """Return the forecast availability of a part over a period, per whole day."""
 
     from .models import RentableItem
-    from .stock import CarnetDEngagements
+    from .stock import CommitmentLedger
 
     rentable_item = RentableItem.objects.filter(part=part).first()
 
@@ -165,10 +177,10 @@ def compute_part_availability(
 
     total_stock = get_part_total_stock(part, rentable_item=rentable_item)
 
-    carnet = CarnetDEngagements.charger(
+    ledger = CommitmentLedger.load(
         [part.pk], start, end, exclude_reservation_id=exclude_resa_id
     )
-    reserved = carnet.pic(part.pk, start, end)
+    reserved = ledger.peak(part.pk, start, end)
     available = total_stock - reserved
     missing = max(requested_quantity - available, 0)
     base = max(total_stock, 1)
@@ -194,51 +206,51 @@ def compute_part_availability(
 
 
 # ---------------------------------------------------------------------------
-# Détection de conflits basée sur le stock (US-03 / SCRUM-76)
-# Couche de plus haut niveau construite sur `compute_conflicts` : pour une
-# réservation donnée, on compare la quantité demandée au stock projeté
-# (stock total − quantités déjà réservées sur la période) de chaque ligne.
+# Stock-based conflict detection (US-03 / SCRUM-76)
+# Higher-level layer built on `compute_conflicts`: for a given reservation,
+# each line's requested quantity is compared with the projected stock
+# (total stock minus the quantities already held over the period).
 # ---------------------------------------------------------------------------
 
 RESERVATION_DIRECT_LINK = "/api/plugin/inventree-location/reservations/{pk}/"
 
 
-#: Statuts InvenTree dont le stock est réellement louable.
+#: InvenTree stock statuses whose items can actually be rented out.
 RENTAL_STOCK_STATUSES = (
     10,  # OK
-    85,  # Retourné (rentré de chez un client, de nouveau louable)
+    85,  # Returned (back from a customer, rentable again)
 )
 
 
 def get_part_total_stock(part, rentable_item=None) -> int:
-    """Retourne le stock physique louable d'une Part, selon InvenTree."""
+    """Return the rentable physical stock of a Part, as InvenTree counts it."""
 
     quantity = _rental_stock_quantity(part)
 
     if quantity is not None:
         return quantity
 
-    return _stock_depuis_les_attributs(part)
+    return _stock_from_attributes(part)
 
 
 def get_parts_total_stock(parts) -> dict[int, int]:
-    """Stock physique louable de plusieurs Parts, en **une** requête."""
+    """Return the rentable physical stock of several Parts in **one** query."""
 
     parts = list(parts)
 
     if not parts:
         return {}
 
-    totaux = _rental_stock_quantities([part.pk for part in parts])
+    totals = _rental_stock_quantities([part.pk for part in parts])
 
-    if totaux is None:
-        return {part.pk: _stock_depuis_les_attributs(part) for part in parts}
+    if totals is None:
+        return {part.pk: _stock_from_attributes(part) for part in parts}
 
-    return {part.pk: totaux.get(part.pk, 0) for part in parts}
+    return {part.pk: totals.get(part.pk, 0) for part in parts}
 
 
-def _stock_depuis_les_attributs(part) -> int:
-    """Repli hors container InvenTree : ce que l'objet Part sait dire de lui."""
+def _stock_from_attributes(part) -> int:
+    """Fallback outside an InvenTree container: what the Part object knows."""
 
     for attr in ("total_stock", "in_stock", "stock", "quantity"):
         value = getattr(part, attr, None)
@@ -260,18 +272,18 @@ def _stock_depuis_les_attributs(part) -> int:
     return 0
 
 
-def _stock_louable_queryset():
-    """Les `StockItem` réellement louables, ou None si l'app `stock` est absente."""
+def _rentable_stock_queryset():
+    """Return the rentable `StockItem`s, or None if the `stock` app is missing."""
 
     try:
         from stock.models import StockItem
-    except ImportError:  # pragma: no cover - dépend de l'environnement
+    except ImportError:  # pragma: no cover - depends on the environment
         return None
 
     queryset = StockItem.objects.filter(status__in=RENTAL_STOCK_STATUSES)
 
-    # `IN_STOCK_FILTER` porte la définition InvenTree de « physiquement en
-    # stock » (ni vendu, ni consommé, ni chez un client, quantité > 0).
+    # `IN_STOCK_FILTER` holds InvenTree's definition of "physically in stock"
+    # (not sold, not consumed, not at a customer's, quantity > 0).
     in_stock_filter = getattr(StockItem, "IN_STOCK_FILTER", None)
 
     if in_stock_filter is not None:
@@ -281,11 +293,11 @@ def _stock_louable_queryset():
 
 
 def _rental_stock_quantity(part):
-    """Somme des exemplaires louables d'une Part, ou None si `stock` est absent."""
+    """Return the rentable quantity of a Part, or None if `stock` is missing."""
 
     from django.db.models import Sum
 
-    queryset = _stock_louable_queryset()
+    queryset = _rentable_stock_queryset()
 
     if queryset is None:
         return None
@@ -296,32 +308,32 @@ def _rental_stock_quantity(part):
 
 
 def _rental_stock_quantities(part_ids):
-    """Idem pour un lot d'articles, en une requête — None si `stock` est absent."""
+    """Return the rentable quantities of a batch of parts, in one query."""
 
     from django.db.models import Sum
 
-    queryset = _stock_louable_queryset()
+    queryset = _rentable_stock_queryset()
 
     if queryset is None:
         return None
 
-    lignes = (
+    rows = (
         queryset.filter(part_id__in=part_ids)
         .values("part_id")
         .annotate(total=Sum("quantity"))
     )
 
-    return {ligne["part_id"]: int(ligne["total"] or 0) for ligne in lignes}
+    return {row["part_id"]: int(row["total"] or 0) for row in rows}
 
 
-class ContexteDeConflits:
-    """Tout ce qu'il faut pour arbitrer des conflits, chargé une fois."""
+class ConflictContext:
+    """Everything needed to arbitrate conflicts, loaded once."""
 
-    def __init__(self, part_ids, date_debut, date_fin):
+    def __init__(self, part_ids, start, end):
         from part.models import Part
 
         from .models import RentableItem
-        from .stock import charger_lignes_engagement
+        from .stock import load_commitment_lines
 
         self.part_ids = sorted({int(pid) for pid in part_ids})
 
@@ -329,140 +341,145 @@ class ContexteDeConflits:
             item.part_id: item
             for item in RentableItem.objects.filter(part_id__in=self.part_ids)
         }
-        # Les articles sont portés ici plutôt que joints aux lignes de chaque
-        # réservation : une jointure posée sur le manager de relation ignore le
+        # Parts are held here instead of being joined to each reservation's
+        # lines: a join set on the related manager is ignored by the prefetch.
         self.parts = {
             part.pk: part for part in Part.objects.filter(pk__in=self.part_ids)
         }
 
-        self.lignes_par_part: dict[int, list] = {}
+        self.lines_by_part: dict[int, list] = {}
 
-        for ligne in charger_lignes_engagement(self.part_ids, date_debut, date_fin):
-            self.lignes_par_part.setdefault(ligne.part_id, []).append(ligne)
+        for line in load_commitment_lines(self.part_ids, start, end):
+            self.lines_by_part.setdefault(line.part_id, []).append(line)
 
         self._stock: dict[int, int] | None = None
 
-    def stock_de(self, part_id) -> int:
-        """Le stock louable de l'article, tiré d'un agrégat groupé unique."""
+    def stock_of(self, part_id) -> int:
+        """Return the rentable stock of the part, from a single grouped query."""
 
         if self._stock is None:
             self._stock = get_parts_total_stock(self.parts.values())
 
         return self._stock.get(part_id, 0)
 
-    def nom_de(self, part_id) -> str:
-        """Le nom de l'article, pour le libellé de la pénurie."""
+    def name_of(self, part_id) -> str:
+        """Return the name of the part, for the shortage label."""
 
         part = self.parts.get(part_id)
 
         return getattr(part, "name", str(part_id)) if part is not None else str(part_id)
 
-    def engagements(
+    def commitments(
         self,
         part_id,
-        debut,
-        fin,
+        start,
+        end,
         *,
         exclude_reservation_id=None,
         exclude_prestation_forecast_id=None,
     ):
-        """Le détail des engagements d'un article sur une fenêtre donnée."""
+        """Return the detailed commitments of a part over a window."""
 
-        from .stock import reduire_engagements
+        from .stock import reduce_commitments
 
-        return reduire_engagements(
-            self.lignes_par_part.get(part_id, []),
-            debut,
-            fin,
+        return reduce_commitments(
+            self.lines_by_part.get(part_id, []),
+            start,
+            end,
             exclude_reservation_id=exclude_reservation_id,
             excluded_forecast_id=exclude_prestation_forecast_id,
         ).get(part_id, [])
 
-    def pic(
+    def peak(
         self,
         part_id,
-        debut,
-        fin,
+        start,
+        end,
         *,
         exclude_reservation_id=None,
         exclude_prestation_forecast_id=None,
     ) -> int:
-        """Ce que l'article a d'engagé au jour le plus chargé de la fenêtre."""
+        """Return what the part has committed on the busiest day of the window."""
 
-        from .stock import CarnetDEngagements
+        from .stock import CommitmentLedger
 
-        carnet = CarnetDEngagements(
-            self.lignes_par_part.get(part_id, []),
+        ledger = CommitmentLedger(
+            self.lines_by_part.get(part_id, []),
             exclude_reservation_id=exclude_reservation_id,
             excluded_forecast_id=exclude_prestation_forecast_id,
         )
 
-        return carnet.pic(part_id, debut, fin)
+        return ledger.peak(part_id, start, end)
 
-    def partageurs(self, part_id, debut, fin, *, exclude_reservation_id=None):
-        """Les réservations bloquantes qui se partagent l'article sur la période."""
+    def competing_reservations(
+        self, part_id, start, end, *, exclude_reservation_id=None
+    ):
+        """Return the blocking reservations that share the part over the period."""
 
         from .stock import day_ranges_overlap
 
-        vues = {}
+        seen = {}
 
-        for ligne in self.lignes_par_part.get(part_id, []):
-            if ligne.reservation_id is None:
+        for line in self.lines_by_part.get(part_id, []):
+            if line.reservation_id is None:
                 continue
-            if ligne.reservation_id == exclude_reservation_id:
+            if line.reservation_id == exclude_reservation_id:
                 continue
-            if ligne.reservation_id in vues:
+            if line.reservation_id in seen:
                 continue
-            if not day_ranges_overlap(debut, fin, ligne.debut, ligne.fin):
+            if not day_ranges_overlap(start, end, line.start, line.end):
                 continue
 
-            vues[ligne.reservation_id] = {
-                "reservation_id": ligne.reservation_id,
-                "numero": ligne.numero,
-                "statut": ligne.statut,
-                "direct_link": RESERVATION_DIRECT_LINK.format(pk=ligne.reservation_id),
+            seen[line.reservation_id] = {
+                "reservation_id": line.reservation_id,
+                "numero": line.number,
+                "statut": line.status,
+                "direct_link": RESERVATION_DIRECT_LINK.format(pk=line.reservation_id),
             }
 
-        return [vues[cle] for cle in sorted(vues)]
+        return [seen[key] for key in sorted(seen)]
 
 
-def message_de_refus(conflict_result) -> str:
-    """Le refus de validation dit ce qui manque, qui le prend, et quoi faire."""
+def refusal_message(conflict_result) -> str:
+    """Build the refusal: what is missing, who holds it, and what to do.
 
-    manques = []
+    The message itself stays in French: it is shown as is to the users.
+    """
 
-    for conflit in conflict_result["conflicts"]:
-        numeros = [r["numero"] for r in conflit["conflicting_reservations"]]
-        pris = (
-            f"déjà pris par {', '.join(numeros[:3])}{' …' if len(numeros) > 3 else ''}"
-            if numeros
+    shortages = []
+
+    for conflict in conflict_result["conflicts"]:
+        numbers = [r["numero"] for r in conflict["conflicting_reservations"]]
+        taken = (
+            f"déjà pris par {', '.join(numbers[:3])}{' …' if len(numbers) > 3 else ''}"
+            if numbers
             else "déjà prévus par d'autres prestations"
         )
-        manques.append(
-            f"il manque {conflit['missing_quantity']} « {conflit['part_name']} » "
-            f"sur ce créneau ({pris})"
+        shortages.append(
+            f"il manque {conflict['missing_quantity']} « {conflict['part_name']} » "
+            f"sur ce créneau ({taken})"
         )
 
     return (
-        f"Validation refusée : {' ; '.join(manques)}. Réduisez la quantité, "
+        f"Validation refusée : {' ; '.join(shortages)}. Réduisez la quantité, "
         "choisissez un autre article ou complétez le stock."
     )
 
 
-def verrouiller_les_articles(reservation) -> None:
-    """Verrouille les articles du bon jusqu'à la fin de la transaction en cours."""
+def lock_parts(reservation) -> None:
+    """Lock the parts of the reservation until the current transaction ends."""
 
     from part.models import Part
 
-    part_ids = sorted({ligne.part_id for ligne in reservation.lignes.all()})
+    part_ids = sorted({line.part_id for line in reservation.lignes.all()})
 
-    # Deux validations sur un même article attendent l'une l'autre au lieu de
-    # lire le stock en même temps ; l'ordre fixe évite qu'elles se bloquent.
+    # Two validations on the same part wait for each other instead of reading
+    # the stock at the same time; the fixed order prevents a deadlock.
     list(Part.objects.select_for_update().filter(pk__in=part_ids).order_by("pk"))
 
 
-def detect_reservation_conflicts(reservation, contexte=None) -> dict:
-    """Détecte les conflits de stock d'une réservation, ligne par ligne."""
+def detect_reservation_conflicts(reservation, context=None) -> dict:
+    """Detect the stock conflicts of a reservation, line by line."""
 
     empty = {"has_conflict": False, "reservation": reservation.pk, "conflicts": []}
 
@@ -475,26 +492,26 @@ def detect_reservation_conflicts(reservation, contexte=None) -> dict:
     if normalize_to_datetime(start) > normalize_to_datetime(end, end=True):
         return empty
 
-    lignes = list(reservation.lignes.all())
+    lines = list(reservation.lignes.all())
 
-    if contexte is None:
-        contexte = ContexteDeConflits([ligne.part_id for ligne in lignes], start, end)
+    if context is None:
+        context = ConflictContext([line.part_id for line in lines], start, end)
 
     conflicts = []
 
-    for ligne in lignes:
-        part_id = ligne.part_id
-        requested = ligne.quantite_demandee
+    for line in lines:
+        part_id = line.part_id
+        requested = line.quantite_demandee
 
-        rentable_item = contexte.rentables.get(part_id)
+        rentable_item = context.rentables.get(part_id)
 
-        # Les articles virtuels n'ont pas de stock physique à arbitrer.
+        # Virtual parts have no physical stock to arbitrate.
         if rentable_item is not None and rentable_item.is_virtual:
             continue
 
-        # Le détail nominatif sert deux fois : il donne la quantité engagée, et
-        # il nomme la prestation responsable quand la pénurie ne vient que du
-        engagements = contexte.engagements(
+        # The named detail points at the responsible prestation when the
+        # shortage only comes from a forecast, with no competing reservation.
+        commitments = context.commitments(
             part_id,
             start,
             end,
@@ -502,8 +519,8 @@ def detect_reservation_conflicts(reservation, contexte=None) -> dict:
             exclude_prestation_forecast_id=reservation.prestation_id,
         )
 
-        total_stock = contexte.stock_de(part_id)
-        reserved = contexte.pic(
+        total_stock = context.stock_of(part_id)
+        reserved = context.peak(
             part_id,
             start,
             end,
@@ -520,7 +537,7 @@ def detect_reservation_conflicts(reservation, contexte=None) -> dict:
 
         conflicts.append({
             "part_id": part_id,
-            "part_name": contexte.nom_de(part_id),
+            "part_name": context.name_of(part_id),
             "requested_quantity": requested,
             "total_stock": total_stock,
             "already_reserved_quantity": reserved,
@@ -528,10 +545,10 @@ def detect_reservation_conflicts(reservation, contexte=None) -> dict:
             "missing_quantity": missing,
             "occupation_rate": occupation_rate,
             "tension_level": tension_level(occupation_rate),
-            "conflicting_reservations": contexte.partageurs(
+            "conflicting_reservations": context.competing_reservations(
                 part_id, start, end, exclude_reservation_id=reservation.pk
             ),
-            "conflicting_prestations": engagements,
+            "conflicting_prestations": commitments,
             "suggestions": [
                 f"Réduire la quantité demandée à {max(available, 0)}.",
                 "Choisir une autre période de réservation.",
@@ -547,13 +564,13 @@ def detect_reservation_conflicts(reservation, contexte=None) -> dict:
 
 
 def reservation_has_conflicts(reservation) -> bool:
-    """Retourne True si la réservation présente au moins un conflit de stock."""
+    """Return True if the reservation has at least one stock conflict."""
 
     return detect_reservation_conflicts(reservation)["has_conflict"]
 
 
 def list_current_conflicts() -> List[dict]:
-    """Liste les réservations actuellement en pénurie de stock, regroupées."""
+    """List the reservations currently short of stock, grouped."""
 
     from django.db.models import Max, Min
 
@@ -563,29 +580,29 @@ def list_current_conflicts() -> List[dict]:
         Reservation.objects.select_related("prestation", "demandeur")
         .prefetch_related("lignes")
         .filter(
-            statut__in=StatutReservation.bloquants(),
+            statut__in=StatutReservation.blocking(),
             date_retrait_prevue__isnull=False,
             date_retour_prevue__isnull=False,
         )
         .order_by("date_retrait_prevue", "date_retour_prevue", "pk")
     )
 
-    # Un seul chargement pour tout le parcours.
-    bornes = queryset.aggregate(
-        debut=Min("date_retrait_prevue"), fin=Max("date_retour_prevue")
+    # A single load for the whole walk.
+    bounds = queryset.aggregate(
+        start=Min("date_retrait_prevue"), end=Max("date_retour_prevue")
     )
 
-    if bornes["debut"] is None:
+    if bounds["start"] is None:
         return []
 
     reservations = list(queryset)
     part_ids = {
-        ligne.part_id
+        line.part_id
         for reservation in reservations
-        for ligne in reservation.lignes.all()
+        for line in reservation.lignes.all()
     }
 
-    contexte = ContexteDeConflits(part_ids, bornes["debut"], bornes["fin"])
+    context = ConflictContext(part_ids, bounds["start"], bounds["end"])
 
     payload = []
     processed_ids = set()
@@ -594,20 +611,20 @@ def list_current_conflicts() -> List[dict]:
         if reservation.pk in processed_ids:
             continue
 
-        result = detect_reservation_conflicts(reservation, contexte=contexte)
+        result = detect_reservation_conflicts(reservation, context=context)
 
         if not result["has_conflict"]:
             continue
 
         conflicting_ids = set()
-        # Un nombre ne suffit pas pour arbitrer : il faut savoir contre qui.
-        numeros_par_id = {}
+        # A count is not enough to arbitrate: one must know against whom.
+        numbers_by_id = {}
         shortages = []
 
         for conflict in result["conflicts"]:
             for item in conflict["conflicting_reservations"]:
                 conflicting_ids.add(item["reservation_id"])
-                numeros_par_id[item["reservation_id"]] = item["numero"]
+                numbers_by_id[item["reservation_id"]] = item["numero"]
             shortages.append({
                 "part_id": conflict["part_id"],
                 "part_name": conflict["part_name"],
@@ -630,7 +647,7 @@ def list_current_conflicts() -> List[dict]:
             "conflict_count": len(conflicting_ids),
             "conflicting_reservation_ids": sorted(conflicting_ids),
             "conflicting_reservation_numeros": [
-                numeros_par_id[pk] for pk in sorted(conflicting_ids)
+                numbers_by_id[pk] for pk in sorted(conflicting_ids)
             ],
             "shortages": shortages,
         })
@@ -639,32 +656,32 @@ def list_current_conflicts() -> List[dict]:
 
 
 def sync_conflict_registry(current_conflicts=None) -> int:
-    """Inscrit au registre les pénuries en cours qui n'y figurent pas encore."""
+    """Record the current shortages that are not in the registry yet."""
 
     from .models import ConflictHistory, ConflictState, ConflictType, Reservation
 
     if current_conflicts is None:
         current_conflicts = list_current_conflicts()
 
-    ouvertes = 0
+    opened = 0
 
-    for entree in current_conflicts:
-        reservation = Reservation.objects.filter(pk=entree["id"]).first()
+    for entry in current_conflicts:
+        reservation = Reservation.objects.filter(pk=entry["id"]).first()
 
         if reservation is None:
             continue
 
-        # Une pénurie peut n'être due qu'au prévisionnel d'une prestation :
-        # dans ce cas aucune réservation concurrente n'est à désigner.
-        concurrentes = entree.get("conflicting_reservation_ids") or [None]
+        # A shortage may only come from a prestation's forecast: in that case
+        # there is no competing reservation to point at.
+        competitors = entry.get("conflicting_reservation_ids") or [None]
 
-        for shortage in entree.get("shortages", []):
-            for concurrente_id in concurrentes:
-                _, cree = ConflictHistory.objects.get_or_create(
+        for shortage in entry.get("shortages", []):
+            for competitor_id in competitors:
+                _, created = ConflictHistory.objects.get_or_create(
                     conflict_type=ConflictType.STOCK,
                     state=ConflictState.OPEN,
                     reservation_id=reservation.pk,
-                    conflicting_reservation_id=concurrente_id,
+                    conflicting_reservation_id=competitor_id,
                     part_id=shortage["part_id"],
                     period_start=reservation.date_retrait_prevue,
                     period_end=reservation.date_retour_prevue,
@@ -677,14 +694,14 @@ def sync_conflict_registry(current_conflicts=None) -> int:
                     },
                 )
 
-                if cree:
-                    ouvertes += 1
+                if created:
+                    opened += 1
 
-    return ouvertes
+    return opened
 
 
 def register_stock_conflict_history(reservation, conflict_result: dict) -> None:
-    """Enregistre les conflits de stock détectés dans l'historique."""
+    """Record the detected stock conflicts in the history."""
 
     from .models import ConflictHistory, ConflictState, ConflictType
 
@@ -702,8 +719,9 @@ def register_stock_conflict_history(reservation, conflict_result: dict) -> None:
             conflicting_ids = [None]
 
         for conflicting_id in conflicting_ids:
-            # Clés étrangères passées par `_id`, jamais par instance : le
-            # chargeur de plugins importe `models` deux fois et une instance
+            # Foreign keys are passed by `_id`, never by instance: the plugin
+            # loader imports `models` twice, and an instance of the other copy
+            # would be rejected.
             ConflictHistory.objects.get_or_create(
                 conflict_type=ConflictType.STOCK,
                 state=ConflictState.OPEN,
@@ -726,7 +744,7 @@ def register_stock_conflict_history(reservation, conflict_result: dict) -> None:
 
 
 def detect_location_reservation_conflicts(reservation) -> dict:
-    """Détecte les conflits de lieu (même adresse/GPS, même jour)."""
+    """Detect place conflicts (same address or GPS, same day)."""
 
     from .models import Reservation, StatutReservation
 
@@ -738,7 +756,7 @@ def detect_location_reservation_conflicts(reservation) -> dict:
     if not start or not end or not reservation.prestation_id:
         return empty
 
-    # ORG-02 : une prestation se déroule sur un *seul* lieu.
+    # ORG-02: a prestation takes place in a *single* place.
     current_place = reservation.prestation.lieu
 
     if current_place is None:
@@ -751,7 +769,7 @@ def detect_location_reservation_conflicts(reservation) -> dict:
             "prestation", "prestation__lieu", "demandeur"
         )
         .filter(
-            statut__in=StatutReservation.bloquants(),
+            statut__in=StatutReservation.blocking(),
             date_retrait_prevue__isnull=False,
             date_retour_prevue__isnull=False,
         )
@@ -809,15 +827,15 @@ def detect_location_reservation_conflicts(reservation) -> dict:
 
 
 def location_key_of(conflict: dict) -> str:
-    """Clé d'un lieu : son adresse normalisée, sinon ses coordonnées."""
+    """Return the key of a place: its normalized address, else its coordinates."""
 
-    adresse = (conflict.get("adresse") or "").strip().lower()
+    address = (conflict.get("adresse") or "").strip().lower()
 
-    return adresse or f"{conflict.get('latitude')}:{conflict.get('longitude')}"
+    return address or f"{conflict.get('latitude')}:{conflict.get('longitude')}"
 
 
 def conflict_still_active(conflict) -> tuple[bool, str]:
-    """Dit si la cause d'une entrée d'historique tient encore, et laquelle."""
+    """Tell whether the cause of a history entry still holds, and which one."""
 
     from .models import ConflictType
 
@@ -847,7 +865,7 @@ def conflict_still_active(conflict) -> tuple[bool, str]:
 
 
 def register_location_conflict_history(reservation, conflict_result: dict) -> None:
-    """Enregistre les conflits de lieu détectés dans l'historique."""
+    """Record the detected place conflicts in the history."""
 
     from .models import ConflictHistory, ConflictState, ConflictType
 
@@ -857,7 +875,7 @@ def register_location_conflict_history(reservation, conflict_result: dict) -> No
     for conflict in conflict_result.get("conflicts", []):
         location_key = location_key_of(conflict)
 
-        # Même raison qu'au-dessus : clés étrangères par `_id`, pas par instance.
+        # Same reason as above: foreign keys by `_id`, not by instance.
         ConflictHistory.objects.get_or_create(
             conflict_type=ConflictType.LOCATION,
             state=ConflictState.OPEN,
@@ -879,6 +897,6 @@ def register_location_conflict_history(reservation, conflict_result: dict) -> No
 
 
 def count_current_conflicts() -> int:
-    """Nombre de groupes de conflit actuels (cf. ``list_current_conflicts``)."""
+    """Return the number of current conflict groups (see ``list_current_conflicts``)."""
 
     return len(list_current_conflicts())

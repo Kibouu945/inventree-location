@@ -5,8 +5,8 @@ import {
   buildReservationPayload,
   canArbitrateReservation,
   canCancelReservation,
-  conflitsDuPreview,
-  conflitsParArticle,
+  conflictsByPart,
+  conflictsFromPreview,
   emptyReservationValues,
   enrichLignesFromCatalog,
   isReservationEditable,
@@ -475,7 +475,7 @@ describe('rechercheServeur', () => {
   });
 });
 
-describe('conflitsParArticle', () => {
+describe('conflictsByPart', () => {
   const conflit = (part_id: number, missing_quantity: number) => ({
     part_id,
     part_name: `Article ${part_id}`,
@@ -485,19 +485,19 @@ describe('conflitsParArticle', () => {
   });
 
   it('range les conflits par article', () => {
-    const parArticle = conflitsParArticle([conflit(7, 3), conflit(9, 1)]);
+    const parArticle = conflictsByPart([conflit(7, 3), conflit(9, 1)]);
     expect(Object.keys(parArticle)).toEqual(['7', '9']);
     expect(parArticle[7].missing_quantity).toBe(3);
   });
 
   it('rend une table vide sans conflit', () => {
-    expect(conflitsParArticle([])).toEqual({});
-    expect(conflitsParArticle(undefined)).toEqual({});
-    expect(conflitsParArticle(null)).toEqual({});
+    expect(conflictsByPart([])).toEqual({});
+    expect(conflictsByPart(undefined)).toEqual({});
+    expect(conflictsByPart(null)).toEqual({});
   });
 });
 
-describe('conflitsDuPreview', () => {
+describe('conflictsFromPreview', () => {
   const ligne = (part_id: number, missing: number) => ({
     part_id,
     part_name: `Article ${part_id}`,
@@ -508,13 +508,13 @@ describe('conflitsDuPreview', () => {
   });
 
   it('ne retient que les lignes en pénurie', () => {
-    const conflits = conflitsDuPreview([ligne(1, 0), ligne(2, 4)]);
+    const conflits = conflictsFromPreview([ligne(1, 0), ligne(2, 4)]);
     expect(conflits).toHaveLength(1);
     expect(conflits[0].part_id).toBe(2);
   });
 
   it('parle le même langage que le point d’entrée conflicts', () => {
-    expect(conflitsDuPreview([ligne(3, 2)])[0]).toEqual({
+    expect(conflictsFromPreview([ligne(3, 2)])[0]).toEqual({
       part_id: 3,
       part_name: 'Article 3',
       requested_quantity: 10,
@@ -524,7 +524,7 @@ describe('conflitsDuPreview', () => {
   });
 
   it('accepte une absence de calcul', () => {
-    expect(conflitsDuPreview(undefined)).toEqual([]);
-    expect(conflitsDuPreview(null)).toEqual([]);
+    expect(conflictsFromPreview(undefined)).toEqual([]);
+    expect(conflictsFromPreview(null)).toEqual([]);
   });
 });

@@ -6,8 +6,8 @@ from rest_framework import serializers
 
 from inventree_location.conflicts import (
     detect_reservation_conflicts,
-    message_de_refus,
-    verrouiller_les_articles,
+    refusal_message,
+    lock_parts,
 )
 from inventree_location.execution import projeter_le_bon
 from inventree_location.models import (
@@ -75,12 +75,12 @@ def transition_reservation_status(reservation, new_status, user=None, comment=""
     with transaction.atomic():
         # Valider une réservation en conflit non forcé est refusé (forced passe).
         if new_status == StatutReservation.VALIDEE and not reservation.forced:
-            verrouiller_les_articles(reservation)
+            lock_parts(reservation)
             conflict_result = detect_reservation_conflicts(reservation)
 
             if conflict_result["has_conflict"]:
                 raise serializers.ValidationError({
-                    "detail": message_de_refus(conflict_result),
+                    "detail": refusal_message(conflict_result),
                     "conflicts": conflict_result["conflicts"],
                 })
 

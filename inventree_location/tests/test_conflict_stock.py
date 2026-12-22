@@ -1,4 +1,4 @@
-"""Tests de la détection de conflits basée sur le stock (US-03 / SCRUM-76)."""
+"""Tests of the stock-based conflict detection (US-03 / SCRUM-76)."""
 
 from datetime import timedelta
 from unittest.mock import patch
@@ -17,9 +17,9 @@ from inventree_location import roles
 from inventree_location.conflicts import (
     detect_reservation_conflicts,
     list_current_conflicts,
-    message_de_refus,
+    refusal_message,
     reservation_has_conflicts,
-    verrouiller_les_articles,
+    lock_parts,
 )
 from inventree_location.tests.factories import (
     fixer_stock,
@@ -63,7 +63,7 @@ def gestionnaire(db):
 
 @pytest.fixture
 def stock_setup(db):
-    """Un part avec 1 exemplaire en stock et une réservation validée."""
+    """A part with 1 item in stock and one validated reservation."""
 
     user = User.objects.create_user(username="bob", password="pwd12345")
     now = timezone.now().replace(microsecond=0)
@@ -124,7 +124,7 @@ def _make_candidate(
 
 @pytest.mark.django_db
 def test_no_conflict_when_enough_stock(stock_setup):
-    """Stock 1 déjà réservé 1 : une demande sur une période disjointe passe."""
+    """Stock 1, already 1 booked: a request on a disjoint period goes through."""
 
     now = stock_setup["now"]
     candidate = Reservation.objects.create(
@@ -147,7 +147,7 @@ def test_no_conflict_when_enough_stock(stock_setup):
 
 @pytest.mark.django_db
 def test_total_conflict_when_stock_exhausted(stock_setup):
-    """Stock 1 déjà réservé 1 sur période chevauchante : demande 1 → conflit."""
+    """Stock 1, already 1 booked on an overlapping period: request 1 -> conflict."""
 
     candidate = _make_candidate(stock_setup, qty=1)
 
@@ -168,7 +168,7 @@ def test_total_conflict_when_stock_exhausted(stock_setup):
 
 @pytest.mark.django_db
 def test_partial_conflict_when_requesting_more_than_available(stock_setup):
-    """Stock 3, déjà réservé 1 : une demande de 3 dépasse le dispo (2)."""
+    """Stock 3, already 1 booked: a request of 3 exceeds what is available (2)."""
 
     fixer_stock(stock_setup["part"], 3)
 
@@ -185,31 +185,31 @@ def test_partial_conflict_when_requesting_more_than_available(stock_setup):
 
 @pytest.mark.django_db
 def test_other_prestation_forecast_is_counted(stock_setup):
-    """Le prévisionnel d'une autre prestation engage le stock, sans réservation."""
+    """The forecast of another prestation holds stock, without any reservation."""
 
     now = stock_setup["now"]
     part = stock_setup["part"]
     fixer_stock(part, 5)
 
-    autre = Prestation.objects.create(
+    other = Prestation.objects.create(
         manifestation=stock_setup["prestation"].manifestation,
         nom="Autre",
         date_debut=now,
         date_fin=now + timedelta(days=5),
     )
-    LignePrestation.objects.create(prestation=autre, part=part, quantite=3)
+    LignePrestation.objects.create(prestation=other, part=part, quantite=3)
 
     candidate = _make_candidate(stock_setup, qty=2)
 
     result = detect_reservation_conflicts(candidate)
 
-    # 1 réservé par la résa existante + 3 prévus par l'autre prestation.
+    # 1 booked by the existing reservation + 3 planned by the other prestation.
     assert result["has_conflict"] is True
     conflict = result["conflicts"][0]
     assert conflict["already_reserved_quantity"] == 4
     assert conflict["available_quantity"] == 1
 
-    # La prestation qui retient le stock sans réservation est nommée.
+    # The prestation holding the stock without a reservation is named.
     par_nom = {
         entry["prestation_nom"]: entry
         for entry in conflict["conflicting_prestations"]
@@ -223,7 +223,7 @@ def test_other_prestation_forecast_is_counted(stock_setup):
 
 @pytest.mark.django_db
 def test_own_prestation_forecast_does_not_block_its_reservation(stock_setup):
-    """Une réservation ne se heurte pas au prévisionnel qu'elle matérialise."""
+    """A reservation does not compete with the forecast it fulfils."""
 
     part = stock_setup["part"]
     fixer_stock(part, 5)
@@ -235,13 +235,13 @@ def test_own_prestation_forecast_does_not_block_its_reservation(stock_setup):
 
     result = detect_reservation_conflicts(candidate)
 
-    # Seule la réservation existante (1) est opposable, pas les 4 prévus.
+    # Only the existing reservation (1) counts, not the 4 planned.
     assert result["has_conflict"] is False
 
 
 @pytest.mark.django_db
 def test_virtual_item_is_ignored(stock_setup):
-    """Un article virtuel (service) n'entraîne jamais de conflit de stock."""
+    """A virtual part (a service) never causes a stock conflict."""
 
     now = stock_setup["now"]
     virtual_part = Part.objects.create(name="Nettoyage")
@@ -306,7 +306,7 @@ def test_endpoint_returns_200_without_conflict(gestionnaire, stock_setup):
 
 @pytest.mark.django_db
 def test_validation_refused_when_validee_and_conflict(stock_setup):
-    """Passer en `validée` avec conflit non forcé lève une ValidationError."""
+    """Moving to `validee` with an unforced conflict raises a ValidationError."""
 
     candidate = _make_candidate(stock_setup, qty=1, statut=StatutReservation.VALIDEE)
 
@@ -316,7 +316,7 @@ def test_validation_refused_when_validee_and_conflict(stock_setup):
 
 @pytest.mark.django_db
 def test_forced_reservation_bypasses_the_block(stock_setup):
-    """`forced=True` valide malgré le conflit (US-03, « forcer malgré »)."""
+    """`forced=True` validates despite the conflict (US-03, "force anyway")."""
 
     candidate = _make_candidate(
         stock_setup, qty=1, statut=StatutReservation.VALIDEE, forced=True
@@ -327,11 +327,11 @@ def test_forced_reservation_bypasses_the_block(stock_setup):
 
 @pytest.mark.django_db
 def test_non_validee_status_is_saved_despite_conflict(stock_setup):
-    """Une réservation non validée se sauvegarde malgré le conflit."""
+    """A non-validated reservation is saved despite the conflict."""
 
     candidate = _make_candidate(stock_setup, qty=1, statut=StatutReservation.SOUMISE)
 
-    # Ne doit pas lever malgré le conflit sous-jacent.
+    # Must not raise despite the underlying conflict.
     ReservationSerializer()._validate_stock_conflicts_if_needed(candidate)
 
 
@@ -351,7 +351,7 @@ def test_transition_to_validee_blocked_on_conflict(stock_setup):
 
 @pytest.mark.django_db
 def test_transition_to_validee_allowed_when_forced(stock_setup):
-    """`forced=True` valide malgré le conflit, même par la transition (US-03)."""
+    """`forced=True` validates despite the conflict, through the transition too."""
 
     candidate = _make_candidate(
         stock_setup, qty=1, statut=StatutReservation.SOUMISE, forced=True
@@ -364,15 +364,15 @@ def test_transition_to_validee_allowed_when_forced(stock_setup):
 
 
 @pytest.mark.django_db
-def test_le_refus_dit_ce_qui_manque_et_qui_le_prend(stock_setup):
-    """Le message parle au gestionnaire : pas de paramètre d'API à « passer »."""
+def test_refusal_says_what_is_missing_and_who_holds_it(stock_setup):
+    """The message speaks to the manager: no API parameter to "pass"."""
 
     candidate = _make_candidate(stock_setup, qty=1, statut=StatutReservation.SOUMISE)
 
-    with pytest.raises(serializers.ValidationError) as refus:
+    with pytest.raises(serializers.ValidationError) as refused:
         transition_reservation_status(candidate, StatutReservation.VALIDEE)
 
-    message = str(refus.value.detail["detail"])
+    message = str(refused.value.detail["detail"])
 
     assert "il manque 1 « Tente » sur ce créneau" in message
     assert stock_setup["existing"].numero in message
@@ -380,10 +380,10 @@ def test_le_refus_dit_ce_qui_manque_et_qui_le_prend(stock_setup):
     assert "forced" not in message
 
 
-def test_le_refus_sans_bon_concurrent_nomme_les_prestations():
-    """Un manque dû au seul prévisionnel n'a pas de numéro de bon à citer."""
+def test_refusal_without_competing_reservation_names_the_prestations():
+    """A shortage caused by a forecast alone has no reservation number to quote."""
 
-    message = message_de_refus({
+    message = refusal_message({
         "conflicts": [
             {
                 "missing_quantity": 2,
@@ -398,86 +398,86 @@ def test_le_refus_sans_bon_concurrent_nomme_les_prestations():
 
 
 @pytest.mark.django_db
-def test_la_validation_verrouille_les_articles_avant_de_lire_le_stock(stock_setup):
-    """Le verrou est pris dans la transaction, avant le contrôle de stock."""
+def test_validation_locks_the_parts_before_reading_the_stock(stock_setup):
+    """The lock is taken inside the transaction, before the stock check."""
 
     candidate = _make_candidate(stock_setup, qty=1, statut=StatutReservation.SOUMISE)
-    ordre = []
+    order = []
 
-    def verrou(reservation):
+    def lock(reservation):
         assert connection.in_atomic_block
-        ordre.append(("verrou", reservation.pk))
+        order.append(("verrou", reservation.pk))
 
     def detection(reservation):
         assert connection.in_atomic_block
-        ordre.append(("detection", reservation.pk))
+        order.append(("detection", reservation.pk))
         return {"has_conflict": False, "conflicts": []}
 
     with (
-        patch(f"{WORKFLOW}.verrouiller_les_articles", side_effect=verrou),
+        patch(f"{WORKFLOW}.lock_parts", side_effect=lock),
         patch(f"{WORKFLOW}.detect_reservation_conflicts", side_effect=detection),
     ):
         transition_reservation_status(candidate, StatutReservation.VALIDEE)
 
-    assert ordre == [("verrou", candidate.pk), ("detection", candidate.pk)]
+    assert order == [("verrou", candidate.pk), ("detection", candidate.pk)]
 
 
 @pytest.mark.django_db
-def test_une_validation_forcee_ne_verrouille_rien(stock_setup):
-    """Forcer ne lit pas le stock : inutile de faire attendre les autres."""
+def test_forced_validation_locks_nothing(stock_setup):
+    """Forcing does not read the stock: no need to make the others wait."""
 
     candidate = _make_candidate(
         stock_setup, qty=1, statut=StatutReservation.SOUMISE, forced=True
     )
 
-    with patch(f"{WORKFLOW}.verrouiller_les_articles") as verrou:
+    with patch(f"{WORKFLOW}.lock_parts") as lock:
         transition_reservation_status(candidate, StatutReservation.VALIDEE)
 
-    verrou.assert_not_called()
+    lock.assert_not_called()
 
 
 @pytest.mark.django_db
-def test_le_serializer_verrouille_avant_de_valider(stock_setup):
-    """Créer ou modifier un bon directement en `validée` prend le même verrou."""
+def test_serializer_locks_before_validating(stock_setup):
+    """Creating or editing a reservation straight to `validee` takes the same lock."""
 
     candidate = _make_candidate(stock_setup, qty=1, statut=StatutReservation.VALIDEE)
 
-    with patch(f"{SERIALIZERS}.verrouiller_les_articles") as verrou:
+    with patch(f"{SERIALIZERS}.lock_parts") as lock:
         with pytest.raises(serializers.ValidationError):
             ReservationSerializer()._validate_stock_conflicts_if_needed(candidate)
 
-    verrou.assert_called_once_with(candidate)
+    lock.assert_called_once_with(candidate)
 
 
 @pytest.mark.django_db
-def test_le_verrou_porte_sur_les_articles_du_bon_dans_un_ordre_fixe(stock_setup):
-    """Un `SELECT … FOR UPDATE` par validation, sur les articles triés par clé."""
+def test_lock_targets_the_reservation_parts_in_a_fixed_order(stock_setup):
+    """One `SELECT ... FOR UPDATE` per validation, on the parts sorted by key."""
 
-    autre = Part.objects.create(name="Marabout")
+    other = Part.objects.create(name="Marabout")
     candidate = _make_candidate(stock_setup, qty=1)
     LigneReservation.objects.create(
-        reservation=candidate, part=autre, quantite_demandee=1
+        reservation=candidate, part=other, quantite_demandee=1
     )
 
     with patch.object(
         Part.objects, "select_for_update", wraps=Part.objects.select_for_update
-    ) as select_for_update, CaptureQueriesContext(connection) as requetes:
-        verrouiller_les_articles(candidate)
+    ) as select_for_update, CaptureQueriesContext(connection) as queries:
+        lock_parts(candidate)
 
     select_for_update.assert_called_once_with()
 
-    # SQLite ignore FOR UPDATE : on vérifie la cible et l'ordre de la requête.
-    verrou = requetes.captured_queries[-1]["sql"]
+    # SQLite ignores FOR UPDATE: check the target and the order of the query.
+    lock = queries.captured_queries[-1]["sql"]
     table = Part._meta.db_table
-    assert f'FROM "{table}"' in verrou
-    assert f'ORDER BY "{table}"."id" ASC' in verrou
-    for pk in (stock_setup["part"].pk, autre.pk):
-        assert str(pk) in verrou
+    assert f'FROM "{table}"' in lock
+    assert f'ORDER BY "{table}"."id" ASC' in lock
+    for pk in (stock_setup["part"].pk, other.pk):
+        assert str(pk) in lock
 
 
 @pytest.mark.django_db
 def test_day_granularity_detects_same_day_conflict(stock_setup):
-    """Conflit même jour même si les heures ne se chevauchent pas strictement."""
+    """Same-day conflict even when the hours do not strictly overlap."""
 
     now = stock_setup["now"]
     candidate = Reservation.objects.create(
@@ -539,15 +539,15 @@ def test_stock_availability_endpoint_returns_200_when_available(gestionnaire, st
 
 
 @pytest.mark.django_db
-def test_resoudre_un_conflit_de_stock_exige_que_la_penurie_ait_disparu(
+def test_resolving_a_stock_conflict_requires_the_shortage_to_be_gone(
     gestionnaire, stock_setup
 ):
-    """« Résoudre » ne doit jamais taire une pénurie encore réelle."""
+    """"Resolve" must never hide a shortage that is still real."""
 
     from inventree_location.models import ConflictHistory, ConflictState, ConflictType
 
     candidate = _make_candidate(stock_setup, qty=1)
-    entree = ConflictHistory.objects.create(
+    entry = ConflictHistory.objects.create(
         conflict_type=ConflictType.STOCK,
         state=ConflictState.OPEN,
         reservation=candidate,
@@ -558,67 +558,67 @@ def test_resoudre_un_conflit_de_stock_exige_que_la_penurie_ait_disparu(
 
     factory = APIRequestFactory()
 
-    def resoudre():
+    def resolve():
         request = factory.patch(
-            f"/plugin/inventree-location/conflicts/history/{entree.pk}/resolve/",
+            f"/plugin/inventree-location/conflicts/history/{entry.pk}/resolve/",
             {"note": "handled"},
             format="json",
         )
         force_authenticate(request, user=gestionnaire)
-        return ConflictHistoryResolveView.as_view()(request, pk=entree.pk)
+        return ConflictHistoryResolveView.as_view()(request, pk=entry.pk)
 
-    refus = resoudre()
+    refused = resolve()
 
-    assert refus.status_code == status.HTTP_409_CONFLICT
-    assert "il manque" in refus.data["reason"]
-    assert "Tente" in refus.data["reason"]
+    assert refused.status_code == status.HTTP_409_CONFLICT
+    assert "il manque" in refused.data["reason"]
+    assert "Tente" in refused.data["reason"]
 
-    entree.refresh_from_db()
-    assert entree.state == ConflictState.OPEN
+    entry.refresh_from_db()
+    assert entry.state == ConflictState.OPEN
 
-    # Cause levée : on réapprovisionne, la pénurie disparaît.
+    # Cause removed: restocking makes the shortage disappear.
     fixer_stock(stock_setup["part"], 10)
 
-    accepte = resoudre()
+    accepted = resolve()
 
-    assert accepte.status_code == status.HTTP_200_OK
-    entree.refresh_from_db()
-    assert entree.state == ConflictState.RESOLVED
+    assert accepted.status_code == status.HTTP_200_OK
+    entry.refresh_from_db()
+    assert entry.state == ConflictState.RESOLVED
 
 
 @pytest.mark.django_db
-def test_une_penurie_nee_apres_coup_entre_au_registre(gestionnaire, stock_setup):
-    """Le stock peut baisser hors de toute écriture de réservation."""
+def test_shortage_born_afterwards_enters_the_registry(gestionnaire, stock_setup):
+    """The stock can drop outside of any reservation write."""
 
     from inventree_location.conflicts import sync_conflict_registry
     from inventree_location.models import ConflictHistory, ConflictState, ConflictType
 
-    # La réservation validée du fixture tient sur le stock existant.
+    # The validated reservation of the fixture fits in the existing stock.
     assert ConflictHistory.objects.count() == 0
 
-    # Le stock disparaît après coup.
+    # The stock disappears afterwards.
     fixer_stock(stock_setup["part"], 0)
 
-    ouvertes = sync_conflict_registry()
+    opened = sync_conflict_registry()
 
-    assert ouvertes >= 1
-    entree = ConflictHistory.objects.filter(
+    assert opened >= 1
+    entry = ConflictHistory.objects.filter(
         conflict_type=ConflictType.STOCK,
         state=ConflictState.OPEN,
         reservation=stock_setup["existing"],
     ).first()
-    assert entree is not None
-    assert entree.part_id == stock_setup["part"].pk
-    assert entree.details["missing_quantity"] >= 1
+    assert entry is not None
+    assert entry.part_id == stock_setup["part"].pk
+    assert entry.details["missing_quantity"] >= 1
 
-    # Idempotent : une seconde passe n'ouvre pas de doublon.
+    # Idempotent: a second run opens no duplicate.
     assert sync_conflict_registry() == 0
     assert ConflictHistory.objects.filter(state=ConflictState.OPEN).count() == 1
 
 
 @pytest.mark.django_db
-def test_la_synchronisation_ne_referme_rien(gestionnaire, stock_setup):
-    """Clore reste un geste humain, vérifié par `conflict_still_active`."""
+def test_synchronization_closes_nothing(gestionnaire, stock_setup):
+    """Closing stays a human action, checked by `conflict_still_active`."""
 
     from inventree_location.conflicts import sync_conflict_registry
     from inventree_location.models import ConflictHistory, ConflictState
@@ -632,99 +632,99 @@ def test_la_synchronisation_ne_referme_rien(gestionnaire, stock_setup):
     assert ConflictHistory.objects.filter(state=ConflictState.OPEN).count() == 1
 
 
-class TestCoutDuWidgetDeConflits:
-    """Le coût de `list_current_conflicts` ne doit pas suivre le volume."""
+class TestConflictWidgetCost:
+    """The cost of `list_current_conflicts` must not grow with the volume."""
 
     @staticmethod
-    def _semer(nb_reservations, nb_articles=6):
-        """Des réservations qui se chevauchent, sur un stock qui suffit."""
+    def _seed(reservation_count, part_count=6):
+        """Overlapping reservations, on a stock that is large enough."""
 
-        categorie = PartCategory.objects.create(
+        category = PartCategory.objects.create(
             name=f"Charge {PartCategory.objects.count()}"
         )
         parts = []
 
-        for rang in range(nb_articles):
-            part = Part.objects.create(name=f"Article {rang}", category=categorie)
+        for rank in range(part_count):
+            part = Part.objects.create(name=f"Article {rank}", category=category)
             RentableItem.objects.create(part=part, is_rentable=True)
             mettre_en_stock(part, 10_000)
             parts.append(part)
 
-        demandeur = User.objects.create_user(
+        requester = User.objects.create_user(
             username=f"semeur-{User.objects.count()}", password="pwd"
         )
-        depart = timezone.now().replace(hour=8, minute=0, second=0, microsecond=0)
-        lieu = Lieu.objects.create(nom=f"Lieu {Lieu.objects.count()}", adresse="1 rue")
+        origin = timezone.now().replace(hour=8, minute=0, second=0, microsecond=0)
+        place = Lieu.objects.create(nom=f"Lieu {Lieu.objects.count()}", adresse="1 rue")
         manifestation = make_manifestation(
             nom=f"Saison {Prestation.objects.count()}",
-            date_debut=depart,
-            date_fin=depart + timedelta(days=60),
+            date_debut=origin,
+            date_fin=origin + timedelta(days=60),
         )
 
-        for rang in range(nb_reservations):
-            debut = depart + timedelta(days=rang % 10)
+        for rank in range(reservation_count):
+            start = origin + timedelta(days=rank % 10)
             prestation = Prestation.objects.create(
                 manifestation=manifestation,
-                lieu=lieu,
+                lieu=place,
                 nom=f"Presta {Prestation.objects.count()}",
-                date_debut=debut,
-                date_fin=debut + timedelta(days=2),
+                date_debut=start,
+                date_fin=start + timedelta(days=2),
             )
             reservation = Reservation.objects.create(
                 prestation=prestation,
-                demandeur=demandeur,
+                demandeur=requester,
                 statut=StatutReservation.VALIDEE,
-                date_retrait_prevue=debut,
-                date_retour_prevue=debut + timedelta(days=2),
+                date_retrait_prevue=start,
+                date_retour_prevue=start + timedelta(days=2),
             )
 
-            for decalage in range(2):
+            for offset in range(2):
                 reservation.lignes.create(
-                    part=parts[(rang + decalage) % nb_articles],
+                    part=parts[(rank + offset) % part_count],
                     quantite_demandee=1,
                 )
 
     @staticmethod
-    def _mesurer():
-        with CaptureQueriesContext(connection) as requetes:
+    def _measure():
+        with CaptureQueriesContext(connection) as queries:
             assert list_current_conflicts() == []
 
-        return len(requetes)
+        return len(queries)
 
     @pytest.mark.django_db
-    def test_le_cout_ne_depend_pas_du_nombre_de_reservations(self):
-        """Deux mesures plutôt qu'un plafond : vingt réservations, puis quatre-vingts."""
+    def test_cost_does_not_depend_on_the_number_of_reservations(self):
+        """Two measures rather than a ceiling: twenty reservations, then eighty."""
 
-        self._semer(20)
-        self._mesurer()  # la première passe amorce les caches
-        vingt = self._mesurer()
+        self._seed(20)
+        self._measure()  # the first run warms up the caches
+        twenty = self._measure()
 
-        self._semer(60)
+        self._seed(60)
 
-        assert self._mesurer() == vingt
+        assert self._measure() == twenty
 
 
 @pytest.mark.django_db
-def test_validation_sur_plusieurs_jours_retient_le_jour_le_plus_charge(stock_setup):
-    """Deux bons qui ne se croisent jamais ne s'additionnent pas à la validation."""
+def test_multi_day_validation_uses_the_busiest_day(stock_setup):
+    """Two reservations that never meet do not add up at validation."""
 
     now = stock_setup["now"]
     part = Part.objects.create(name="Groupe électrogène")
     RentableItem.objects.create(part=part, is_rentable=True)
     mettre_en_stock(part, 2)
 
-    for jour in (1, 6):
-        bon = Reservation.objects.create(
+    for day in (1, 6):
+        booking = Reservation.objects.create(
             prestation=stock_setup["prestation"],
             demandeur=stock_setup["user"],
             date_demande=now,
             statut=StatutReservation.VALIDEE,
-            date_retrait_prevue=now + timedelta(days=jour),
-            date_retour_prevue=now + timedelta(days=jour, hours=2),
+            date_retrait_prevue=now + timedelta(days=day),
+            date_retour_prevue=now + timedelta(days=day, hours=2),
         )
-        LigneReservation.objects.create(reservation=bon, part=part, quantite_demandee=1)
+        LigneReservation.objects.create(reservation=booking, part=part, quantite_demandee=1)
 
-    candidat = Reservation.objects.create(
+    candidate_booking = Reservation.objects.create(
         prestation=stock_setup["prestation"],
         demandeur=stock_setup["user"],
         date_demande=now,
@@ -732,7 +732,7 @@ def test_validation_sur_plusieurs_jours_retient_le_jour_le_plus_charge(stock_set
         date_retrait_prevue=now,
         date_retour_prevue=now + timedelta(days=9),
     )
-    LigneReservation.objects.create(reservation=candidat, part=part, quantite_demandee=1)
+    LigneReservation.objects.create(reservation=candidate_booking, part=part, quantite_demandee=1)
 
-    # Au pire jour, 1 groupe sur 2 est pris : il en reste un pour le candidat.
-    assert detect_reservation_conflicts(candidat)["has_conflict"] is False
+    # On the worst day, 1 generator out of 2 is taken: one is left for the candidate.
+    assert detect_reservation_conflicts(candidate_booking)["has_conflict"] is False

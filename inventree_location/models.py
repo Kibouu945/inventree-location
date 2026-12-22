@@ -57,8 +57,8 @@ class StatutReservation(models.TextChoices):
     CLOTUREE = "cloturee", _("Clôturée")
 
     @classmethod
-    def bloquants(cls) -> list[str]:
-        """Statuts qui retiennent du stock : le bon est validé et pas encore clos."""
+    def blocking(cls) -> list[str]:
+        """Return the statuses that hold stock: validated and not closed yet."""
 
         return [cls.VALIDEE, cls.LIVREE, cls.RETOURNEE]
 
@@ -522,35 +522,35 @@ class Lieu(TimestampedModel):
         return self.nom
 
 
-def bornes_de_jours(debut, fin, marge=timedelta(days=1)):
-    """Bornes datetime d'une plage de jours, pour filtrer la colonne brute.
+def day_bounds(first_day, last_day, margin=timedelta(days=1)):
+    """Return the datetime bounds of a range of days, to filter the raw column.
 
-    Comparer la colonne telle quelle, et non sa date via ``__date``, laisse la
-    base utiliser l'index. La marge couvre les écarts de fuseau horaire ; le
-    calcul au jour près est fait ensuite, sur ce que la base a renvoyé.
+    Comparing the column as is, rather than its date through ``__date``, lets
+    the database use the index. The margin covers time zone offsets; the exact
+    per-day computation is done afterwards, on what the database returned.
     """
 
-    depuis = timezone.make_aware(datetime.combine(debut - marge, time.min))
-    jusqua = timezone.make_aware(
-        datetime.combine(fin + marge + timedelta(days=1), time.min)
+    lower = timezone.make_aware(datetime.combine(first_day - margin, time.min))
+    upper = timezone.make_aware(
+        datetime.combine(last_day + margin + timedelta(days=1), time.min)
     )
-    return depuis, jusqua
+    return lower, upper
 
 
 class LignePrestationQuerySet(models.QuerySet):
-    """Le prévisionnel des prestations, filtré et agrégé par la base."""
+    """The forecast of the prestations, filtered and aggregated by the database."""
 
-    def sur_periode(self, debut, fin):
-        """Lignes des prestations qui touchent la plage de jours."""
+    def in_period(self, first_day, last_day):
+        """Return the lines of the prestations that touch the range of days."""
 
-        depuis, jusqua = bornes_de_jours(debut, fin)
+        lower, upper = day_bounds(first_day, last_day)
         return self.filter(
-            prestation__date_fin__gte=depuis,
-            prestation__date_debut__lt=jusqua,
+            prestation__date_fin__gte=lower,
+            prestation__date_debut__lt=upper,
         )
 
-    def previsionnel(self):
-        """Quantité prévue par prestation et par article, sommée en SQL."""
+    def forecast(self):
+        """Return the planned quantity per prestation and part, summed in SQL."""
 
         return (
             self.order_by()
@@ -747,28 +747,28 @@ class Reservation(TimestampedModel):
 
 
 class LigneReservationQuerySet(models.QuerySet):
-    """Ce que les bons engagent, filtré et agrégé par la base."""
+    """What the reservations hold, filtered and aggregated by the database."""
 
-    def bloquantes(self):
-        """Lignes des bons qui retiennent du stock, dates connues."""
+    def blocking(self):
+        """Return the lines of the reservations that hold stock, dates known."""
 
         return self.filter(
-            reservation__statut__in=StatutReservation.bloquants(),
+            reservation__statut__in=StatutReservation.blocking(),
             reservation__date_retrait_prevue__isnull=False,
             reservation__date_retour_prevue__isnull=False,
         )
 
-    def sur_periode(self, debut, fin):
-        """Lignes des bons dont la sortie touche la plage de jours."""
+    def in_period(self, first_day, last_day):
+        """Return the lines of the reservations whose outing touches the range."""
 
-        depuis, jusqua = bornes_de_jours(debut, fin)
+        lower, upper = day_bounds(first_day, last_day)
         return self.filter(
-            reservation__date_retour_prevue__gte=depuis,
-            reservation__date_retrait_prevue__lt=jusqua,
+            reservation__date_retour_prevue__gte=lower,
+            reservation__date_retrait_prevue__lt=upper,
         )
 
-    def engage_par_bon(self):
-        """Quantité engagée par bon et par article, sommée en SQL."""
+    def booked_per_reservation(self):
+        """Return the held quantity per reservation and part, summed in SQL."""
 
         return (
             self.order_by()

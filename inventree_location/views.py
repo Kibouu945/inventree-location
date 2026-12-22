@@ -1987,7 +1987,7 @@ class StockAlertListView(APIView):
         end = now + timedelta(days=30)
         lines = LigneReservation.objects.filter(
             part_id__in=part_ids,
-            reservation__statut__in=StatutReservation.bloquants(),
+            reservation__statut__in=StatutReservation.blocking(),
             reservation__date_retrait_prevue__lte=end,
             reservation__date_retour_prevue__gte=now,
         )
