@@ -99,6 +99,10 @@ testpaths = ["inventree_location", "tests"]
 pythonpath = [".", "tests"]
 DJANGO_SETTINGS_MODULE = "tests.settings"
 
+[tool.pyright]
+# Same import roots as pytest: the `part` and `stock` stubs in tests/ stand in for InvenTree.
+extraPaths = ["tests"]
+
 # Seuil « louable » de Google (Code Coverage Best Practices, 2020) ; la CI échoue en dessous.
 [tool.coverage.run]
 source = ["inventree_location"]
