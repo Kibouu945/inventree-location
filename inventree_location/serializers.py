@@ -13,9 +13,9 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .conflicts import (
+    ConflictReport,
     detect_location_reservation_conflicts,
     detect_reservation_conflicts,
-    refusal_message,
     register_location_conflict_history,
     register_stock_conflict_history,
     lock_parts,
@@ -773,12 +773,12 @@ class ReservationSerializer(serializers.ModelSerializer):
             return
 
         lock_parts(reservation)
-        conflict_result = detect_reservation_conflicts(reservation)
+        report = ConflictReport.of(reservation)
 
-        if conflict_result["has_conflict"]:
+        if report.has_conflict:
             raise serializers.ValidationError({
-                "detail": refusal_message(conflict_result),
-                "conflicts": conflict_result["conflicts"],
+                "detail": report.refusal_message(),
+                "conflicts": report.as_dict()["conflicts"],
             })
 
 

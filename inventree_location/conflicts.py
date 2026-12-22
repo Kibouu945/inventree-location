@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from typing import Iterable, List, Optional, Union
 
+from django.db.models import Sum
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
@@ -223,145 +224,153 @@ RENTAL_STOCK_STATUSES = (
 )
 
 
+class RentableStock:
+    """The rentable physical stock of the parts, as InvenTree counts it.
+
+    It holds the rentable ``StockItem`` queryset. A queryset is lazy: nothing
+    is read until a quantity is asked for. Outside an InvenTree container the
+    ``stock`` app is missing: the stock then falls back to the Part attributes.
+    """
+
+    def __init__(self, stock_items=None):
+        self.stock_items = stock_items
+
+    @classmethod
+    def from_inventree(cls) -> RentableStock:
+        """Build the stock on InvenTree's rentable ``StockItem`` rows."""
+
+        try:
+            from stock.models import StockItem
+        except ImportError:  # pragma: no cover - depends on the environment
+            return cls()
+
+        stock_items = StockItem.objects.filter(status__in=RENTAL_STOCK_STATUSES)
+
+        # `IN_STOCK_FILTER` holds InvenTree's definition of "physically in stock"
+        # (not sold, not consumed, not at a customer's, quantity > 0).
+        in_stock_filter = getattr(StockItem, "IN_STOCK_FILTER", None)
+
+        if in_stock_filter is not None:
+            stock_items = stock_items.filter(in_stock_filter)
+
+        return cls(stock_items)
+
+    def of(self, part) -> int:
+        """Return the rentable quantity of one Part."""
+
+        if self.stock_items is None:
+            return self._from_attributes(part)
+
+        total = self.stock_items.filter(part=part).aggregate(total=Sum("quantity"))
+
+        return int(total["total"] or 0)
+
+    def for_parts(self, parts) -> dict[int, int]:
+        """Return the rentable quantity of several Parts in **one** query."""
+
+        parts = list(parts)
+
+        if not parts:
+            return {}
+
+        if self.stock_items is None:
+            return {part.pk: self._from_attributes(part) for part in parts}
+
+        rows = (
+            self.stock_items.filter(part_id__in=[part.pk for part in parts])
+            .values("part_id")
+            .annotate(total=Sum("quantity"))
+        )
+        totals = {row["part_id"]: int(row["total"] or 0) for row in rows}
+
+        return {part.pk: totals.get(part.pk, 0) for part in parts}
+
+    @staticmethod
+    def _from_attributes(part) -> int:
+        """Fallback outside an InvenTree container: what the Part object knows."""
+
+        for attr in ("total_stock", "in_stock", "stock", "quantity"):
+            value = getattr(part, attr, None)
+
+            if value is not None:
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    continue
+
+        stock_method = getattr(part, "get_stock_count", None)
+
+        if callable(stock_method):
+            try:
+                return int(stock_method())
+            except (TypeError, ValueError):
+                return 0
+
+        return 0
+
+
 def get_part_total_stock(part, rentable_item=None) -> int:
-    """Return the rentable physical stock of a Part, as InvenTree counts it."""
+    """Return the rentable physical stock of a Part (shortcut for the callers)."""
 
-    quantity = _rental_stock_quantity(part)
-
-    if quantity is not None:
-        return quantity
-
-    return _stock_from_attributes(part)
+    return RentableStock.from_inventree().of(part)
 
 
 def get_parts_total_stock(parts) -> dict[int, int]:
-    """Return the rentable physical stock of several Parts in **one** query."""
+    """Return the rentable physical stock of several Parts in one query."""
 
-    parts = list(parts)
-
-    if not parts:
-        return {}
-
-    totals = _rental_stock_quantities([part.pk for part in parts])
-
-    if totals is None:
-        return {part.pk: _stock_from_attributes(part) for part in parts}
-
-    return {part.pk: totals.get(part.pk, 0) for part in parts}
-
-
-def _stock_from_attributes(part) -> int:
-    """Fallback outside an InvenTree container: what the Part object knows."""
-
-    for attr in ("total_stock", "in_stock", "stock", "quantity"):
-        value = getattr(part, attr, None)
-
-        if value is not None:
-            try:
-                return int(value)
-            except (TypeError, ValueError):
-                continue
-
-    stock_method = getattr(part, "get_stock_count", None)
-
-    if callable(stock_method):
-        try:
-            return int(stock_method())
-        except (TypeError, ValueError):
-            return 0
-
-    return 0
-
-
-def _rentable_stock_queryset():
-    """Return the rentable `StockItem`s, or None if the `stock` app is missing."""
-
-    try:
-        from stock.models import StockItem
-    except ImportError:  # pragma: no cover - depends on the environment
-        return None
-
-    queryset = StockItem.objects.filter(status__in=RENTAL_STOCK_STATUSES)
-
-    # `IN_STOCK_FILTER` holds InvenTree's definition of "physically in stock"
-    # (not sold, not consumed, not at a customer's, quantity > 0).
-    in_stock_filter = getattr(StockItem, "IN_STOCK_FILTER", None)
-
-    if in_stock_filter is not None:
-        queryset = queryset.filter(in_stock_filter)
-
-    return queryset
-
-
-def _rental_stock_quantity(part):
-    """Return the rentable quantity of a Part, or None if `stock` is missing."""
-
-    from django.db.models import Sum
-
-    queryset = _rentable_stock_queryset()
-
-    if queryset is None:
-        return None
-
-    total = queryset.filter(part=part).aggregate(total=Sum("quantity"))["total"] or 0
-
-    return int(total)
-
-
-def _rental_stock_quantities(part_ids):
-    """Return the rentable quantities of a batch of parts, in one query."""
-
-    from django.db.models import Sum
-
-    queryset = _rentable_stock_queryset()
-
-    if queryset is None:
-        return None
-
-    rows = (
-        queryset.filter(part_id__in=part_ids)
-        .values("part_id")
-        .annotate(total=Sum("quantity"))
-    )
-
-    return {row["part_id"]: int(row["total"] or 0) for row in rows}
+    return RentableStock.from_inventree().for_parts(parts)
 
 
 class ConflictContext:
-    """Everything needed to arbitrate conflicts, loaded once."""
+    """Everything needed to arbitrate conflicts, loaded once.
 
-    def __init__(self, part_ids, start, end):
+    Built by composition: the context computes nothing itself, it holds the
+    objects that know and delegates to them.
+
+    - ``stock``: a :class:`RentableStock`, how many of each part exist;
+    - ``ledger``: a ``CommitmentLedger``, who holds the parts, and when.
+
+    Both are given to the constructor, so a test can pass fakes and check the
+    arbitration without a database. :meth:`load` builds the real ones.
+    """
+
+    def __init__(self, *, parts, rentables, stock, ledger):
+        self.parts = parts
+        self.rentables = rentables
+        self.stock = stock
+        self.ledger = ledger
+        self._stock_by_part: dict[int, int] | None = None
+
+    @classmethod
+    def load(cls, part_ids, start, end) -> ConflictContext:
+        """Load the parts, their stock and their commitments over the period."""
+
         from part.models import Part
 
         from .models import RentableItem
-        from .stock import load_commitment_lines
+        from .stock import CommitmentLedger, load_commitment_lines
 
-        self.part_ids = sorted({int(pid) for pid in part_ids})
+        part_ids = sorted({int(pid) for pid in part_ids})
 
-        self.rentables = {
-            item.part_id: item
-            for item in RentableItem.objects.filter(part_id__in=self.part_ids)
-        }
-        # Parts are held here instead of being joined to each reservation's
-        # lines: a join set on the related manager is ignored by the prefetch.
-        self.parts = {
-            part.pk: part for part in Part.objects.filter(pk__in=self.part_ids)
-        }
-
-        self.lines_by_part: dict[int, list] = {}
-
-        for line in load_commitment_lines(self.part_ids, start, end):
-            self.lines_by_part.setdefault(line.part_id, []).append(line)
-
-        self._stock: dict[int, int] | None = None
+        return cls(
+            # Parts are held here instead of being joined to each reservation's
+            # lines: a join set on the related manager is ignored by the prefetch.
+            parts={part.pk: part for part in Part.objects.filter(pk__in=part_ids)},
+            rentables={
+                item.part_id: item
+                for item in RentableItem.objects.filter(part_id__in=part_ids)
+            },
+            stock=RentableStock.from_inventree(),
+            ledger=CommitmentLedger(load_commitment_lines(part_ids, start, end)),
+        )
 
     def stock_of(self, part_id) -> int:
         """Return the rentable stock of the part, from a single grouped query."""
 
-        if self._stock is None:
-            self._stock = get_parts_total_stock(self.parts.values())
+        if self._stock_by_part is None:
+            self._stock_by_part = self.stock.for_parts(self.parts.values())
 
-        return self._stock.get(part_id, 0)
+        return self._stock_by_part.get(part_id, 0)
 
     def name_of(self, part_id) -> str:
         """Return the name of the part, for the shortage label."""
@@ -378,18 +387,19 @@ class ConflictContext:
         *,
         exclude_reservation_id=None,
         exclude_prestation_forecast_id=None,
-    ):
+    ) -> list[dict]:
         """Return the detailed commitments of a part over a window."""
 
-        from .stock import reduce_commitments
-
-        return reduce_commitments(
-            self.lines_by_part.get(part_id, []),
-            start,
-            end,
+        ledger = self.ledger.for_part(
+            part_id,
             exclude_reservation_id=exclude_reservation_id,
             excluded_forecast_id=exclude_prestation_forecast_id,
-        ).get(part_id, [])
+        )
+
+        return [
+            commitment.as_dict()
+            for commitment in ledger.commitments(start, end).get(part_id, [])
+        ]
 
     def peak(
         self,
@@ -402,10 +412,8 @@ class ConflictContext:
     ) -> int:
         """Return what the part has committed on the busiest day of the window."""
 
-        from .stock import CommitmentLedger
-
-        ledger = CommitmentLedger(
-            self.lines_by_part.get(part_id, []),
+        ledger = self.ledger.for_part(
+            part_id,
             exclude_reservation_id=exclude_reservation_id,
             excluded_forecast_id=exclude_prestation_forecast_id,
         )
@@ -421,7 +429,7 @@ class ConflictContext:
 
         seen = {}
 
-        for line in self.lines_by_part.get(part_id, []):
+        for line in self.ledger.lines_of(part_id):
             if line.reservation_id is None:
                 continue
             if line.reservation_id == exclude_reservation_id:
@@ -441,17 +449,61 @@ class ConflictContext:
         return [seen[key] for key in sorted(seen)]
 
 
-def refusal_message(conflict_result) -> str:
-    """Build the refusal: what is missing, who holds it, and what to do.
+@dataclass(frozen=True)
+class StockShortage:
+    """A line of a reservation that the stock cannot cover over its slot.
 
-    The texts are shown to the users: they go through gettext and are
-    translated in ``locale/fr/LC_MESSAGES/django.po``.
+    It holds the measured facts; every derived figure is a property, so the
+    figures can never disagree with each other.
     """
 
-    shortages = []
+    part_id: int
+    part_name: str
+    requested: int
+    total_stock: int
+    reserved: int
+    conflicting_reservations: list[dict] = field(default_factory=list)
+    conflicting_prestations: list[dict] = field(default_factory=list)
 
-    for conflict in conflict_result["conflicts"]:
-        numbers = [r["numero"] for r in conflict["conflicting_reservations"]]
+    @property
+    def available(self) -> int:
+        """Stock left on the busiest day, before this request."""
+
+        return self.total_stock - self.reserved
+
+    @property
+    def missing(self) -> int:
+        """How many the stock lacks to serve the request."""
+
+        return max(self.requested - self.available, 0)
+
+    @property
+    def occupation_rate(self) -> float:
+        """Share of the stock in use if the request were accepted, in percent."""
+
+        return ((self.reserved + self.requested) / max(self.total_stock, 1)) * 100
+
+    @property
+    def tension(self) -> str:
+        """Colour code of the occupation rate."""
+
+        return tension_level(self.occupation_rate)
+
+    def suggestions(self) -> list[str]:
+        """Return what the manager can do about it, shown to the users."""
+
+        return [
+            _("Reduce the requested quantity to {available}.").format(
+                available=max(self.available, 0)
+            ),
+            _("Choose another reservation period."),
+            _("Release or edit a conflicting reservation."),
+        ]
+
+    def describe(self) -> str:
+        """One sentence for the refusal: what is missing and who holds it."""
+
+        numbers = [r["numero"] for r in self.conflicting_reservations]
         more = " …" if len(numbers) > 3 else ""
         taken = (
             _("already taken by {numbers}").format(
@@ -460,18 +512,131 @@ def refusal_message(conflict_result) -> str:
             if numbers
             else _("already planned by other prestations")
         )
-        shortages.append(
-            _("{missing} × “{part}” missing over this slot ({taken})").format(
-                missing=conflict["missing_quantity"],
-                part=conflict["part_name"],
-                taken=taken,
-            )
+
+        return _("{missing} × “{part}” missing over this slot ({taken})").format(
+            missing=self.missing, part=self.part_name, taken=taken
         )
 
-    return _(
-        "Validation refused: {shortages}. Reduce the quantity, choose another "
-        "part or add stock."
-    ).format(shortages=_("; ").join(shortages))
+    def as_dict(self) -> dict:
+        """Serialize to the API payload read by the front end."""
+
+        return {
+            "part_id": self.part_id,
+            "part_name": self.part_name,
+            "requested_quantity": self.requested,
+            "total_stock": self.total_stock,
+            "already_reserved_quantity": self.reserved,
+            "available_quantity": self.available,
+            "missing_quantity": self.missing,
+            "occupation_rate": self.occupation_rate,
+            "tension_level": self.tension,
+            "conflicting_reservations": self.conflicting_reservations,
+            "conflicting_prestations": self.conflicting_prestations,
+            "suggestions": self.suggestions(),
+        }
+
+
+@dataclass(frozen=True)
+class ConflictReport:
+    """The stock check of a reservation: its shortages, if any."""
+
+    reservation_id: int
+    shortages: tuple[StockShortage, ...] = ()
+
+    @classmethod
+    def of(cls, reservation, context: ConflictContext | None = None) -> ConflictReport:
+        """Check every line of the reservation against the stock of its slot.
+
+        A ``context`` already loaded can be shared by several reservations,
+        so that a whole list is checked with the same few queries.
+        """
+
+        start = reservation.date_retrait_prevue
+        end = reservation.date_retour_prevue
+
+        if not start or not end:
+            return cls(reservation.pk)
+
+        if normalize_to_datetime(start) > normalize_to_datetime(end, end=True):
+            return cls(reservation.pk)
+
+        lines = list(reservation.lignes.all())
+
+        if context is None:
+            context = ConflictContext.load([line.part_id for line in lines], start, end)
+
+        # The reservation is left out of what competes with it, and so is the
+        # forecast of its prestation, which this reservation fulfils.
+        excluded = {
+            "exclude_reservation_id": reservation.pk,
+            "exclude_prestation_forecast_id": reservation.prestation_id,
+        }
+        shortages = []
+
+        for line in lines:
+            part_id = line.part_id
+            rentable_item = context.rentables.get(part_id)
+
+            # Virtual parts have no physical stock to arbitrate.
+            if rentable_item is not None and rentable_item.is_virtual:
+                continue
+
+            shortage = StockShortage(
+                part_id=part_id,
+                part_name=context.name_of(part_id),
+                requested=line.quantite_demandee,
+                total_stock=context.stock_of(part_id),
+                reserved=context.peak(part_id, start, end, **excluded),
+            )
+
+            if shortage.missing <= 0:
+                continue
+
+            # Who holds the part is only looked up for an actual shortage.
+            shortages.append(
+                replace(
+                    shortage,
+                    conflicting_reservations=context.competing_reservations(
+                        part_id, start, end, exclude_reservation_id=reservation.pk
+                    ),
+                    # Names the responsible prestation when the shortage only
+                    # comes from a forecast, with no competing reservation.
+                    conflicting_prestations=context.commitments(
+                        part_id, start, end, **excluded
+                    ),
+                )
+            )
+
+        return cls(reservation.pk, tuple(shortages))
+
+    @property
+    def has_conflict(self) -> bool:
+        """True if at least one line lacks stock."""
+
+        return bool(self.shortages)
+
+    def refusal_message(self) -> str:
+        """Build the refusal: what is missing, who holds it, and what to do.
+
+        The texts are shown to the users: they go through gettext and are
+        translated in ``locale/fr/LC_MESSAGES/django.po``.
+        """
+
+        return _(
+            "Validation refused: {shortages}. Reduce the quantity, choose another "
+            "part or add stock."
+        ).format(
+            shortages=_("; ").join(shortage.describe() for shortage in self.shortages)
+        )
+
+    def as_dict(self) -> dict:
+        """Serialize to the API payload (the contract read by the front end)."""
+
+        return {
+            "has_conflict": self.has_conflict,
+            "reservation": self.reservation_id,
+            "conflicts": [shortage.as_dict() for shortage in self.shortages],
+        }
 
 
 def lock_parts(reservation) -> None:
@@ -487,96 +652,15 @@ def lock_parts(reservation) -> None:
 
 
 def detect_reservation_conflicts(reservation, context=None) -> dict:
-    """Detect the stock conflicts of a reservation, line by line."""
+    """Return the stock check of a reservation as the API payload."""
 
-    empty = {"has_conflict": False, "reservation": reservation.pk, "conflicts": []}
-
-    start = reservation.date_retrait_prevue
-    end = reservation.date_retour_prevue
-
-    if not start or not end:
-        return empty
-
-    if normalize_to_datetime(start) > normalize_to_datetime(end, end=True):
-        return empty
-
-    lines = list(reservation.lignes.all())
-
-    if context is None:
-        context = ConflictContext([line.part_id for line in lines], start, end)
-
-    conflicts = []
-
-    for line in lines:
-        part_id = line.part_id
-        requested = line.quantite_demandee
-
-        rentable_item = context.rentables.get(part_id)
-
-        # Virtual parts have no physical stock to arbitrate.
-        if rentable_item is not None and rentable_item.is_virtual:
-            continue
-
-        # The named detail points at the responsible prestation when the
-        # shortage only comes from a forecast, with no competing reservation.
-        commitments = context.commitments(
-            part_id,
-            start,
-            end,
-            exclude_reservation_id=reservation.pk,
-            exclude_prestation_forecast_id=reservation.prestation_id,
-        )
-
-        total_stock = context.stock_of(part_id)
-        reserved = context.peak(
-            part_id,
-            start,
-            end,
-            exclude_reservation_id=reservation.pk,
-            exclude_prestation_forecast_id=reservation.prestation_id,
-        )
-        available = total_stock - reserved
-        missing = max(requested - available, 0)
-
-        if missing <= 0:
-            continue
-
-        occupation_rate = ((reserved + requested) / max(total_stock, 1)) * 100
-
-        conflicts.append({
-            "part_id": part_id,
-            "part_name": context.name_of(part_id),
-            "requested_quantity": requested,
-            "total_stock": total_stock,
-            "already_reserved_quantity": reserved,
-            "available_quantity": available,
-            "missing_quantity": missing,
-            "occupation_rate": occupation_rate,
-            "tension_level": tension_level(occupation_rate),
-            "conflicting_reservations": context.competing_reservations(
-                part_id, start, end, exclude_reservation_id=reservation.pk
-            ),
-            "conflicting_prestations": commitments,
-            "suggestions": [
-                _("Reduce the requested quantity to {available}.").format(
-                    available=max(available, 0)
-                ),
-                _("Choose another reservation period."),
-                _("Release or edit a conflicting reservation."),
-            ],
-        })
-
-    return {
-        "has_conflict": bool(conflicts),
-        "reservation": reservation.pk,
-        "conflicts": conflicts,
-    }
+    return ConflictReport.of(reservation, context).as_dict()
 
 
 def reservation_has_conflicts(reservation) -> bool:
     """Return True if the reservation has at least one stock conflict."""
 
-    return detect_reservation_conflicts(reservation)["has_conflict"]
+    return ConflictReport.of(reservation).has_conflict
 
 
 def list_current_conflicts() -> List[dict]:
@@ -612,7 +696,7 @@ def list_current_conflicts() -> List[dict]:
         for line in reservation.lignes.all()
     }
 
-    context = ConflictContext(part_ids, bounds["start"], bounds["end"])
+    context = ConflictContext.load(part_ids, bounds["start"], bounds["end"])
 
     payload = []
     processed_ids = set()
@@ -621,9 +705,9 @@ def list_current_conflicts() -> List[dict]:
         if reservation.pk in processed_ids:
             continue
 
-        result = detect_reservation_conflicts(reservation, context=context)
+        report = ConflictReport.of(reservation, context)
 
-        if not result["has_conflict"]:
+        if not report.has_conflict:
             continue
 
         conflicting_ids = set()
@@ -631,14 +715,14 @@ def list_current_conflicts() -> List[dict]:
         numbers_by_id = {}
         shortages = []
 
-        for conflict in result["conflicts"]:
-            for item in conflict["conflicting_reservations"]:
+        for shortage in report.shortages:
+            for item in shortage.conflicting_reservations:
                 conflicting_ids.add(item["reservation_id"])
                 numbers_by_id[item["reservation_id"]] = item["numero"]
             shortages.append({
-                "part_id": conflict["part_id"],
-                "part_name": conflict["part_name"],
-                "missing_quantity": conflict["missing_quantity"],
+                "part_id": shortage.part_id,
+                "part_name": shortage.part_name,
+                "missing_quantity": shortage.missing,
             })
 
         conflicting_ids.discard(reservation.pk)
@@ -855,13 +939,13 @@ def conflict_still_active(conflict) -> tuple[bool, str]:
         return False, ""
 
     if conflict.conflict_type == ConflictType.STOCK:
-        for detail in detect_reservation_conflicts(reservation)["conflicts"]:
-            if conflict.part_id and detail["part_id"] != conflict.part_id:
+        for shortage in ConflictReport.of(reservation).shortages:
+            if conflict.part_id and shortage.part_id != conflict.part_id:
                 continue
 
             return True, (
                 _("{missing} × {part} missing").format(
-                    missing=detail["missing_quantity"], part=detail["part_name"]
+                    missing=shortage.missing, part=shortage.part_name
                 )
             )
 

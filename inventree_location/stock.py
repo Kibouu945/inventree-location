@@ -173,6 +173,7 @@ class CommitmentLedger:
                 excluded_forecast_id,
             )
         ]
+        self._lines_by_part: dict[int, list[CommitmentLine]] | None = None
 
     @staticmethod
     def _is_excluded(line, prestation_id, reservation_id, forecast_id) -> bool:
@@ -214,6 +215,32 @@ class CommitmentLedger:
         return cls(
             load_commitment_lines(part_ids, start, end),
             exclude_prestation_id=exclude_prestation_id,
+            exclude_reservation_id=exclude_reservation_id,
+            excluded_forecast_id=excluded_forecast_id,
+        )
+
+    def lines_of(self, part_id) -> list[CommitmentLine]:
+        """Return the lines of one part, indexed once on first use."""
+
+        if self._lines_by_part is None:
+            self._lines_by_part = {}
+
+            for line in self.lines:
+                self._lines_by_part.setdefault(line.part_id, []).append(line)
+
+        return self._lines_by_part.get(part_id, [])
+
+    def for_part(
+        self, part_id, *, exclude_reservation_id=None, excluded_forecast_id=None
+    ) -> CommitmentLedger:
+        """Return the ledger of one part, as a reservation under check sees it.
+
+        Its own lines and the forecast it fulfils are left out: a reservation
+        never competes with itself.
+        """
+
+        return CommitmentLedger(
+            self.lines_of(part_id),
             exclude_reservation_id=exclude_reservation_id,
             excluded_forecast_id=excluded_forecast_id,
         )

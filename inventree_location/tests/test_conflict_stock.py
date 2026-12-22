@@ -15,9 +15,10 @@ from django.utils import timezone, translation
 
 from inventree_location import roles
 from inventree_location.conflicts import (
+    ConflictReport,
+    StockShortage,
     detect_reservation_conflicts,
     list_current_conflicts,
-    refusal_message,
     reservation_has_conflicts,
     lock_parts,
 )
@@ -385,18 +386,21 @@ def test_refusal_says_what_is_missing_and_who_holds_it(stock_setup):
 def test_refusal_without_competing_reservation_names_the_prestations():
     """A shortage caused by a forecast alone has no reservation number to quote."""
 
-    conflicts = {
-        "conflicts": [
-            {
-                "missing_quantity": 2,
-                "part_name": "Projecteur lyre",
-                "conflicting_reservations": [],
-            }
-        ]
-    }
+    report = ConflictReport(
+        reservation_id=1,
+        shortages=(
+            StockShortage(
+                part_id=1,
+                part_name="Projecteur lyre",
+                requested=2,
+                total_stock=0,
+                reserved=0,
+            ),
+        ),
+    )
 
     with translation.override("fr"):
-        message = refusal_message(conflicts)
+        message = report.refusal_message()
 
     assert "il manque 2 « Projecteur lyre »" in message
     assert "déjà prévus par d'autres prestations" in message
@@ -405,18 +409,21 @@ def test_refusal_without_competing_reservation_names_the_prestations():
 def test_refusal_is_written_in_english_in_the_code():
     """The code holds the English text; French comes from the catalogue."""
 
-    conflicts = {
-        "conflicts": [
-            {
-                "missing_quantity": 2,
-                "part_name": "Projecteur lyre",
-                "conflicting_reservations": [],
-            }
-        ]
-    }
+    report = ConflictReport(
+        reservation_id=1,
+        shortages=(
+            StockShortage(
+                part_id=1,
+                part_name="Projecteur lyre",
+                requested=2,
+                total_stock=0,
+                reserved=0,
+            ),
+        ),
+    )
 
     with translation.override("en"):
-        message = refusal_message(conflicts)
+        message = report.refusal_message()
 
     assert message.startswith("Validation refused: 2 × “Projecteur lyre” missing")
     assert "already planned by other prestations" in message
@@ -436,11 +443,11 @@ def test_validation_locks_the_parts_before_reading_the_stock(stock_setup):
     def detection(reservation):
         assert connection.in_atomic_block
         order.append(("detection", reservation.pk))
-        return {"has_conflict": False, "conflicts": []}
+        return ConflictReport(reservation.pk)
 
     with (
         patch(f"{WORKFLOW}.lock_parts", side_effect=lock),
-        patch(f"{WORKFLOW}.detect_reservation_conflicts", side_effect=detection),
+        patch(f"{WORKFLOW}.ConflictReport.of", side_effect=detection),
     ):
         transition_reservation_status(candidate, StatutReservation.VALIDEE)
 

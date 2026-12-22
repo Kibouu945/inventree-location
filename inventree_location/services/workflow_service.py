@@ -4,11 +4,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 
-from inventree_location.conflicts import (
-    detect_reservation_conflicts,
-    refusal_message,
-    lock_parts,
-)
+from inventree_location.conflicts import ConflictReport, lock_parts
 from inventree_location.execution import projeter_le_bon
 from inventree_location.models import (
     ReservationStatusLog,
@@ -76,12 +72,12 @@ def transition_reservation_status(reservation, new_status, user=None, comment=""
         # Valider une réservation en conflit non forcé est refusé (forced passe).
         if new_status == StatutReservation.VALIDEE and not reservation.forced:
             lock_parts(reservation)
-            conflict_result = detect_reservation_conflicts(reservation)
+            report = ConflictReport.of(reservation)
 
-            if conflict_result["has_conflict"]:
+            if report.has_conflict:
                 raise serializers.ValidationError({
-                    "detail": refusal_message(conflict_result),
-                    "conflicts": conflict_result["conflicts"],
+                    "detail": report.refusal_message(),
+                    "conflicts": report.as_dict()["conflicts"],
                 })
 
         reservation.statut = new_status
