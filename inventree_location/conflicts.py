@@ -7,6 +7,7 @@ from datetime import date, datetime, time
 from typing import Iterable, List, Optional, Union
 
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
 DateOrDateTime = Union[date, datetime]
 # Mirror of StatutReservation.blocking() for the in-memory algorithm, which does
@@ -443,27 +444,34 @@ class ConflictContext:
 def refusal_message(conflict_result) -> str:
     """Build the refusal: what is missing, who holds it, and what to do.
 
-    The message itself stays in French: it is shown as is to the users.
+    The texts are shown to the users: they go through gettext and are
+    translated in ``locale/fr/LC_MESSAGES/django.po``.
     """
 
     shortages = []
 
     for conflict in conflict_result["conflicts"]:
         numbers = [r["numero"] for r in conflict["conflicting_reservations"]]
+        more = " …" if len(numbers) > 3 else ""
         taken = (
-            f"déjà pris par {', '.join(numbers[:3])}{' …' if len(numbers) > 3 else ''}"
+            _("already taken by {numbers}").format(
+                numbers=", ".join(numbers[:3]) + more
+            )
             if numbers
-            else "déjà prévus par d'autres prestations"
+            else _("already planned by other prestations")
         )
         shortages.append(
-            f"il manque {conflict['missing_quantity']} « {conflict['part_name']} » "
-            f"sur ce créneau ({taken})"
+            _("{missing} × “{part}” missing over this slot ({taken})").format(
+                missing=conflict["missing_quantity"],
+                part=conflict["part_name"],
+                taken=taken,
+            )
         )
 
-    return (
-        f"Validation refusée : {' ; '.join(shortages)}. Réduisez la quantité, "
-        "choisissez un autre article ou complétez le stock."
-    )
+    return _(
+        "Validation refused: {shortages}. Reduce the quantity, choose another "
+        "part or add stock."
+    ).format(shortages=_("; ").join(shortages))
 
 
 def lock_parts(reservation) -> None:
@@ -550,9 +558,11 @@ def detect_reservation_conflicts(reservation, context=None) -> dict:
             ),
             "conflicting_prestations": commitments,
             "suggestions": [
-                f"Réduire la quantité demandée à {max(available, 0)}.",
-                "Choisir une autre période de réservation.",
-                "Libérer ou modifier une réservation existante en conflit.",
+                _("Reduce the requested quantity to {available}.").format(
+                    available=max(available, 0)
+                ),
+                _("Choose another reservation period."),
+                _("Release or edit a conflicting reservation."),
             ],
         })
 
@@ -850,7 +860,9 @@ def conflict_still_active(conflict) -> tuple[bool, str]:
                 continue
 
             return True, (
-                f"il manque {detail['missing_quantity']} × {detail['part_name']}"
+                _("{missing} × {part} missing").format(
+                    missing=detail["missing_quantity"], part=detail["part_name"]
+                )
             )
 
         return False, ""
@@ -859,7 +871,9 @@ def conflict_still_active(conflict) -> tuple[bool, str]:
         if conflict.location_key and location_key_of(detail) != conflict.location_key:
             continue
 
-        return True, f"{detail['numero']} occupe déjà {detail['lieu_nom']}"
+        return True, _("{number} already occupies {place}").format(
+            number=detail["numero"], place=detail["lieu_nom"]
+        )
 
     return False, ""
 

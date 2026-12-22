@@ -1,8 +1,10 @@
-# Surcharge des traductions françaises d'InvenTree.
+# Catalogue français du plugin, en deux parties :
 #
-# Certaines chaînes du cœur sont mal traduites et arrivent jusqu'au client :
-# « Stock » y est rendu au sens boursier. Ce catalogue ne contient QUE les
-# corrections ; tout le reste continue de venir d'InvenTree.
+# 1. Les textes du plugin visibles par l'utilisateur. Ils sont écrits en anglais
+#    dans le code (gettext) et traduits ici (cf. CONTRIBUTING.md).
+# 2. Des corrections de traductions du cœur d'InvenTree, mal traduites et
+#    arrivant jusqu'au client : « Stock » y est rendu au sens boursier. Pour
+#    celles-là, tout le reste continue de venir d'InvenTree.
 #
 # Il est posé en tête de LOCALE_PATHS (cf. docker/locale_settings.py), ce qui
 # lui donne la priorité sur le catalogue livré. Le .mo compilé est versionné à
@@ -24,3 +26,49 @@ msgstr ""
 #: stock/serializers.py
 msgid "Stock transaction notes"
 msgstr "Notes sur le mouvement de stock"
+
+# --- Textes du plugin -------------------------------------------------------
+
+#: inventree_location/conflicts.py
+msgid "already taken by {numbers}"
+msgstr "déjà pris par {numbers}"
+
+#: inventree_location/conflicts.py
+msgid "already planned by other prestations"
+msgstr "déjà prévus par d'autres prestations"
+
+#: inventree_location/conflicts.py
+msgid "{missing} × “{part}” missing over this slot ({taken})"
+msgstr "il manque {missing} « {part} » sur ce créneau ({taken})"
+
+#: inventree_location/conflicts.py
+msgid "; "
+msgstr " ; "
+
+#: inventree_location/conflicts.py
+msgid ""
+"Validation refused: {shortages}. Reduce the quantity, choose another part or "
+"add stock."
+msgstr ""
+"Validation refusée : {shortages}. Réduisez la quantité, choisissez un autre "
+"article ou complétez le stock."
+
+#: inventree_location/conflicts.py
+msgid "Reduce the requested quantity to {available}."
+msgstr "Réduire la quantité demandée à {available}."
+
+#: inventree_location/conflicts.py
+msgid "Choose another reservation period."
+msgstr "Choisir une autre période de réservation."
+
+#: inventree_location/conflicts.py
+msgid "Release or edit a conflicting reservation."
+msgstr "Libérer ou modifier une réservation existante en conflit."
+
+#: inventree_location/conflicts.py
+msgid "{missing} × {part} missing"
+msgstr "il manque {missing} × {part}"
+
+#: inventree_location/conflicts.py
+msgid "{number} already occupies {place}"
+msgstr "{number} occupe déjà {place}"

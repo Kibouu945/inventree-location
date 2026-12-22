@@ -11,7 +11,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from django.utils import timezone
+from django.utils import timezone, translation
 
 from inventree_location import roles
 from inventree_location.conflicts import (
@@ -369,7 +369,9 @@ def test_refusal_says_what_is_missing_and_who_holds_it(stock_setup):
 
     candidate = _make_candidate(stock_setup, qty=1, statut=StatutReservation.SOUMISE)
 
-    with pytest.raises(serializers.ValidationError) as refused:
+    with translation.override("fr"), pytest.raises(
+        serializers.ValidationError
+    ) as refused:
         transition_reservation_status(candidate, StatutReservation.VALIDEE)
 
     message = str(refused.value.detail["detail"])
@@ -383,7 +385,7 @@ def test_refusal_says_what_is_missing_and_who_holds_it(stock_setup):
 def test_refusal_without_competing_reservation_names_the_prestations():
     """A shortage caused by a forecast alone has no reservation number to quote."""
 
-    message = refusal_message({
+    conflicts = {
         "conflicts": [
             {
                 "missing_quantity": 2,
@@ -391,10 +393,33 @@ def test_refusal_without_competing_reservation_names_the_prestations():
                 "conflicting_reservations": [],
             }
         ]
-    })
+    }
+
+    with translation.override("fr"):
+        message = refusal_message(conflicts)
 
     assert "il manque 2 « Projecteur lyre »" in message
     assert "déjà prévus par d'autres prestations" in message
+
+
+def test_refusal_is_written_in_english_in_the_code():
+    """The code holds the English text; French comes from the catalogue."""
+
+    conflicts = {
+        "conflicts": [
+            {
+                "missing_quantity": 2,
+                "part_name": "Projecteur lyre",
+                "conflicting_reservations": [],
+            }
+        ]
+    }
+
+    with translation.override("en"):
+        message = refusal_message(conflicts)
+
+    assert message.startswith("Validation refused: 2 × “Projecteur lyre” missing")
+    assert "already planned by other prestations" in message
 
 
 @pytest.mark.django_db
@@ -567,7 +592,8 @@ def test_resolving_a_stock_conflict_requires_the_shortage_to_be_gone(
         force_authenticate(request, user=gestionnaire)
         return ConflictHistoryResolveView.as_view()(request, pk=entry.pk)
 
-    refused = resolve()
+    with translation.override("fr"):
+        refused = resolve()
 
     assert refused.status_code == status.HTTP_409_CONFLICT
     assert "il manque" in refused.data["reason"]

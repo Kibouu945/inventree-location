@@ -10,7 +10,12 @@
   the front end. Renaming them would need database migrations and a coordinated
   change of the front end, for no functional gain. It is the shared language
   between the customer, the team and the code.
-- **Texts shown to users stay in French**: error messages, labels, suggestions.
+- **Texts shown to users are written in English in the code and translated**:
+  error messages, labels and suggestions go through Django's `gettext`
+  (`from django.utils.translation import gettext as _`), and their French
+  translation lives in `inventree_location/locale/fr/LC_MESSAGES/django.po`.
+  After editing the catalogue, compile it (`make traductions`) and commit the
+  `.mo` next to it.
 
 ## Migration plan
 
@@ -20,7 +25,7 @@ partially inside a module:
 | Module | Status |
 |---|---|
 | `inventree_location/stock.py` | Migrated |
-| `inventree_location/conflicts.py` | Migrated |
+| `inventree_location/conflicts.py` | Migrated, user texts translated with gettext |
 | `frontend/src/reservation/formLogic.ts` (stock conflicts) | Migrated |
 | Other modules | To migrate, one pull request per module |
 

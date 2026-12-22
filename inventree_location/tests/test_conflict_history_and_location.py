@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.utils import timezone
+from django.utils import timezone, translation
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -195,7 +195,8 @@ def test_conflict_history_filters_and_resolve(manager, location_setup):
 
     # Tant que le lieu est occupé, clore l'entrée ne résoudrait rien : le
     # serveur refuse et nomme la cause.
-    refus = resoudre()
+    with translation.override("fr"):
+        refus = resoudre()
     assert refus.status_code == status.HTTP_409_CONFLICT
     assert "occupe déjà" in refus.data["reason"]
 
